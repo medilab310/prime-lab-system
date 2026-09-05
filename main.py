@@ -7203,9 +7203,9 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
                     </div>
                     <div class="sig-wrapper-new">
                         <img src="{signature_img_url}" alt="MLT Signature" class="sig-img-new" onerror="this.style.display='none';">
-                        <b style="margin-bottom: 1px;">S.P.Jananga</b>
+                        <b style="margin-bottom: 1px;">W.C.M.A.Fernanado</b>
                         <span style="font-size: 8.5px; color: #222; margin-bottom: 1px; display: block;">Medical Laboratory Technologist (MLT)</span>
-                        <span style="font-size: 8.5px; color: #444; display: block;">SLMC No 2867</span>
+                        <span style="font-size: 8.5px; color: #444; display: block;">SLMC No 2866</span>
                         <div class="printed-on-line">Printed on: {printed_on}</div>
                     </div>
                 </div>
