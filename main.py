@@ -37,16 +37,6 @@ sqlite3.OperationalError = ValueError
 sqlite3.IntegrityError = ValueError
 sqlite3.Error = ValueError
 sqlite3.DatabaseError = ValueError
-
-from fastapi.responses import FileResponse
-
-@app.get("/static/logo.png")
-async def serve_logo():
-    return FileResponse("logo.png")
-
-@app.get("/static/letterhead.png")
-async def serve_letterhead():
-    return FileResponse("letterhead.png")
     
 # -------------------------------------------------------------
 # Turso Cloud Database Configuration
