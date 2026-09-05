@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 from urllib.parse import quote
 from typing import Optional
 from fastapi import FastAPI, Form, Request, Query, Response
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.responses import Response as StarletteResponse
 from contextlib import asynccontextmanager
@@ -37,7 +37,7 @@ sqlite3.OperationalError = ValueError
 sqlite3.IntegrityError = ValueError
 sqlite3.Error = ValueError
 sqlite3.DatabaseError = ValueError
-    
+
 # -------------------------------------------------------------
 # Turso Cloud Database Configuration
 # -------------------------------------------------------------
@@ -329,6 +329,38 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(lifespan=lifespan)
 
+# -------------------------------------------------------------
+# Explicit routes for the three brand images, which actually live in the
+# project ROOT directory rather than inside a /static subfolder. These
+# are registered BEFORE the generic app.mount("/static", ...) below is
+# added to the router, which matters: Starlette matches routes in the
+# order they were added to the app, so an exact-path route registered
+# first takes priority over a broader prefix Mount registered after it.
+# Any other /static/* path (if you ever add one) still falls through to
+# the mount as a fallback. FileResponse 404s cleanly if a file is ever
+# missing, instead of crashing the app.
+def _root_file_response(filename: str):
+    path = os.path.join(BASE_DIR, filename)
+    if not os.path.isfile(path):
+        return HTMLResponse(f"<h3>{filename} not found on server.</h3>", status_code=404)
+    return FileResponse(path)
+
+
+@app.get("/static/logo.png")
+def serve_logo_png():
+    return _root_file_response("logo.png")
+
+
+@app.get("/static/letterhead.png")
+def serve_letterhead_png():
+    return _root_file_response("letterhead.png")
+
+
+@app.get("/static/signature.png")
+def serve_signature_png():
+    return _root_file_response("signature.png")
+
+
 # Static files folder configuration
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 # Guarded: Vercel's deployment root is read-only, so os.makedirs() can
@@ -606,7 +638,7 @@ def login_page(error: str = ""):
     <!DOCTYPE html>
     <html lang="en">
     <head>
-        <title>MEDISTAR MEDICAL LABORATORY - Login</title>
+        <title>Prime Medical Laboratory - Login</title>
         <style>
             body {{ font-family: Arial, sans-serif; background: #f4f7fb; display: flex; justify-content: center; align-items: center; height: 100vh; margin: 0; }}
             .login-card {{ background: white; padding: 30px; border-radius: 10px; box-shadow: 0 4px 12px rgba(0,0,0,0.1); width: 400px; border-top: 5px solid #0f4c81; }}
@@ -622,8 +654,8 @@ def login_page(error: str = ""):
     </head>
     <body>
         <div class="login-card">
-            <img src="/static/logo.png" alt="Medistar Medical Laboratory Logo" class="login-logo">
-            <h2>MEDISTAR MEDICAL LABORATORY</h2>
+            <img src="/static/logo.png" alt="Prime Medical Laboratory Logo" class="login-logo">
+            <h2>Prime Medical Laboratory</h2>
             <p class="sub">Sign in to your account</p>
             {error_html}
             <form method="POST" action="/login">
@@ -1603,7 +1635,7 @@ def dashboard():
         <!-- Modern Header -->
         <div class="header">
             <div>
-                <h2><i class="fa-solid fa-flask-vial"></i> MEDISTAR MEDICAL LABORATORY</h2>
+                <h2><i class="fa-solid fa-flask-vial"></i> Prime Medical Laboratory</h2>
                 <p>Patient & Laboratory Report Management System</p>
             </div>
             <div class="header-right">
@@ -2163,7 +2195,7 @@ def reports_page(request: Request, start_date: str = "", end_date: str = "", rep
     <body>
         <div class="header no-print">
             <div>
-                <h2>MEDISTAR MEDICAL LABORATORY - REPORTS</h2>
+                <h2>Prime Medical Laboratory - REPORTS</h2>
             </div>
             <div>
                 <a href="/dashboard" class="btn-secondary" style="padding: 6px 14px; font-size: 13px;">← Back to Dashboard</a>
@@ -2203,7 +2235,7 @@ def reports_page(request: Request, start_date: str = "", end_date: str = "", rep
                         <p style="margin: 4px 0 0 0; font-size: 12px; color: var(--text-muted);">Date Range: {start_date if start_date else 'All Time'} to {end_date if end_date else 'Present'}</p>
                     </div>
                     <div>
-                        <span style="font-size: 12px; font-weight: bold; color: var(--text-muted);">MEDISTAR MEDICAL LABORATORY</span>
+                        <span style="font-size: 12px; font-weight: bold; color: var(--text-muted);">Prime Medical Laboratory</span>
                     </div>
                 </div>
 
@@ -6034,7 +6066,7 @@ def report_download(patient_id: int, test_id: int, request: Request):
     except Exception as exc:
         return HTMLResponse(content=f"<h3>Unable to generate PDF: {html.escape(str(exc))}</h3>", status_code=500)
 
-    safe_name = re.sub(r"[^A-Za-z0-9_-]+", "_", f"MEDISTAR_{patient_id}_{test_id}").strip("_") or "MEDISTAR_REPORT"
+    safe_name = re.sub(r"[^A-Za-z0-9_-]+", "_", f"PRIME_{patient_id}_{test_id}").strip("_") or "PRIME_REPORT"
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
@@ -6463,7 +6495,7 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
     # Base URL for static images (Fixes 404 Not Found error for letterhead & signature)
     base_url_str = str(request.base_url).rstrip("/")
     letterhead_img_url = f"{base_url_str}/static/letterhead.png"
-    signature_img_url = f"{base_url_str}/static/mlt_signature.png"
+    signature_img_url = f"{base_url_str}/static/signature.png"
 
     # 1. Fetch Patient Details
     cursor.execute("SELECT * FROM patients WHERE id = ?", (patient_id,))
@@ -6894,7 +6926,7 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
     <!DOCTYPE html>
     <html>
     <head>
-        <title>MEDISTAR MEDICAL LABORATORY - Lab Report - {patient_name}</title>
+        <title>Prime Medical Laboratory - Lab Report - {patient_name}</title>
         <style>
             /* Print Layout Settings, admin-configurable at /print-settings.
                Every dynamic value in this stylesheet reads from these
