@@ -625,7 +625,7 @@ def login_page(error: str = ""):
     </head>
     <body>
         <div class="login-card">
-            <img src="/static/logo.png" alt="Prime Medical Laboratory Logo" class="login-logo">
+            <img src="/logo.png" alt="Prime Medical Laboratory Logo" class="login-logo">
             <h2>PRIME MEDICAL LABORATORY</h2>
             <p class="sub">Sign in to your account</p>
             {error_html}
@@ -6494,7 +6494,7 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
     # Base URL for static images (Fixes 404 Not Found error for letterhead & signature)
     base_url_str = str(request.base_url).rstrip("/")
     letterhead_img_url = f"{base_url_str}/letterhead.png"
-    signature_img_url = f"{base_url_str}/mlt_signature.png"
+    signature_img_url = f"{base_url_str}/signature.png"
 
     # 1. Fetch Patient Details
     cursor.execute("SELECT * FROM patients WHERE id = ?", (patient_id,))
