@@ -347,6 +347,46 @@ if os.path.isdir(STATIC_DIR):
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 # -------------------------------------------------------------
+# Root-level branding assets (logo.png, letterhead.png, signature.png).
+#
+# These files live directly in the project root (BASE_DIR), not inside
+# static/, so the /static mount above never serves them. Every part of
+# the app that references them uses an absolute root path like
+# "/logo.png" or "{base_url}/letterhead.png" - these routes make those
+# URLs actually resolve instead of 404ing.
+# -------------------------------------------------------------
+from fastapi.responses import FileResponse
+
+_ROOT_ASSET_MEDIA_TYPES = {
+    "logo.png": "image/png",
+    "letterhead.png": "image/png",
+    "signature.png": "image/png",
+}
+
+def _root_asset_response(filename: str):
+    file_path = os.path.join(BASE_DIR, filename)
+    if os.path.isfile(file_path):
+        return FileResponse(file_path, media_type=_ROOT_ASSET_MEDIA_TYPES.get(filename, "image/png"))
+    # Fall back to the static/ folder in case it was placed there instead,
+    # so this never breaks an existing working setup either way.
+    fallback_path = os.path.join(STATIC_DIR, filename)
+    if os.path.isfile(fallback_path):
+        return FileResponse(fallback_path, media_type=_ROOT_ASSET_MEDIA_TYPES.get(filename, "image/png"))
+    return HTMLResponse(content=f"{filename} not found", status_code=404)
+
+@app.get("/logo.png")
+def root_logo_png():
+    return _root_asset_response("logo.png")
+
+@app.get("/letterhead.png")
+def root_letterhead_png():
+    return _root_asset_response("letterhead.png")
+
+@app.get("/signature.png")
+def root_signature_png():
+    return _root_asset_response("signature.png")
+
+# -------------------------------------------------------------
 # -------------------------------------------------------------
 # SRI LANKA TIMEZONE (Asia/Colombo, UTC+5:30)
 # -------------------------------------------------------------
@@ -6726,6 +6766,7 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
     total_wbc_value = None
     differential_percentages = {}  # e.g. "neutrophils" -> 62.0
     DIFFERENTIAL_NAMES = ["neutrophils", "lymphocytes", "monocytes", "eosinophils", "basophils"]
+    hba1c_value = None  # captured for the HbA1c chromatogram graph (fix #4 below)
 
     def _try_float(value):
         try:
@@ -6788,6 +6829,14 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
                             differential_percentages[diff_name] = pct_val
                         break
 
+            # Capture the HbA1c % result for the chromatogram graph
+            # (fix #4 below) - same "read what's already displayed,
+            # never touch the database" approach as the FBC capture above.
+            if "hba1c" in p_name_lower.replace(" ", "") or "a1c" in p_name_lower.replace(" ", ""):
+                a1c_val = _try_float(res)
+                if a1c_val is not None:
+                    hba1c_value = a1c_val
+
             flag,is_abnormal=evaluate_result_flag(res,ref_range)
             result_weight="bold" if is_abnormal else "normal"
             investigation_weight="bold" if int(d.get("is_bold", 0) or 0) else "normal"
@@ -6807,6 +6856,10 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
                 )
             rows_html += "<tr>" + "".join(row_cells) + "</tr>"
     elif main_result_val:
+        if "hba1c" in test_name.upper().replace(" ", "") or "a1c" in test_name.upper().replace(" ", ""):
+            a1c_val = _try_float(main_result_val)
+            if a1c_val is not None:
+                hba1c_value = a1c_val
         flag,is_abnormal=evaluate_result_flag(main_result_val,"")
         weight="bold" if is_abnormal else "normal"
         cells = [
@@ -6840,6 +6893,78 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
     except Exception:
         pass
     is_fbc = test_code_val == "FBC" or "FULL BLOOD COUNT" in test_name.upper() or "FBC" in test_name.upper()
+
+    # -----------------------------------------------------------------
+    # FIX #4: Dynamic HbA1c HPLC chromatogram graph.
+    # A schematic (not a literal instrument trace, since we only ever
+    # have the summary % result, not raw absorbance data) two-peak HPLC
+    # chromatogram: a small early "P2/P3" peak, the main "HbA1c" peak
+    # (retention time + height driven by the actual entered % value),
+    # and the dominant "A0" peak. Purely a render-time SVG built from the
+    # already-displayed result - nothing is written to the database, and
+    # every other test's layout is completely untouched.
+    # -----------------------------------------------------------------
+    is_hba1c = (
+        test_code_val == "HBA1C"
+        or "HBA1C" in test_name.upper().replace(" ", "")
+        or "GLYCATED" in test_name.upper()
+    )
+
+    hba1c_chromatogram_svg = ""
+    if is_hba1c and hba1c_value is not None:
+        # Clamp to a sane clinical display range so extreme/typo values
+        # can't push the peak off the chart.
+        a1c = max(3.0, min(hba1c_value, 18.0))
+
+        # HbA1c peak: height scales directly with the % result (higher
+        # HbA1c -> taller peak), and its retention time drifts slightly
+        # later as % rises - mirroring the real-world D-10/Bio-Rad HPLC
+        # behavior where the A1c peak shifts marginally with glycation
+        # level, giving the graph a genuinely "dynamic" look tied to the
+        # actual value rather than just a height change.
+        a1c_height_frac = 0.30 + (min(a1c, 16.0) - 3.0) / 13.0 * 0.55   # ~0.30 - 0.85
+        a1c_retention_x = 148 + (a1c - 3.0) * 2.2                       # drifts right as % rises
+
+        # A0 (normal adult Hb) peak: the dominant fraction, shrinking a
+        # little as HbA1c rises (schematically - not a literal 100%-A1c
+        # subtraction, real chromatograms aren't that simple, but this
+        # keeps the two peaks visually meaningful relative to each other).
+        a0_height_frac = max(0.55, 0.92 - a1c_height_frac * 0.35)
+
+        chart_w, chart_h = 260, 150
+        baseline_y = chart_h - 20
+
+        def _peak_path(center_x, height_frac, width=16):
+            peak_y = baseline_y - (height_frac * (baseline_y - 15))
+            return (
+                f"M {center_x - width} {baseline_y} "
+                f"Q {center_x - width * 0.35} {baseline_y} {center_x - width * 0.15} {peak_y + (baseline_y - peak_y) * 0.25} "
+                f"Q {center_x} {peak_y} {center_x + width * 0.15} {peak_y + (baseline_y - peak_y) * 0.25} "
+                f"Q {center_x + width * 0.35} {baseline_y} {center_x + width} {baseline_y}"
+            )
+
+        p2_path = _peak_path(60, 0.12, width=10)
+        a0_path = _peak_path(95, a0_height_frac, width=14)
+        a1c_path = _peak_path(a1c_retention_x, a1c_height_frac, width=13)
+        a1c_peak_y = baseline_y - (a1c_height_frac * (baseline_y - 15))
+
+        hba1c_chromatogram_svg = f"""
+        <div class="hba1c-chromatogram-box">
+            <div class="hba1c-chromatogram-title">HPLC Chromatogram</div>
+            <svg viewBox="0 0 {chart_w} {chart_h}" xmlns="http://www.w3.org/2000/svg" style="width:100%; height:auto;">
+                <line x1="20" y1="{baseline_y}" x2="{chart_w - 10}" y2="{baseline_y}" stroke="#333" stroke-width="1"/>
+                <line x1="20" y1="15" x2="20" y2="{baseline_y}" stroke="#333" stroke-width="1"/>
+                <path d="{p2_path}" fill="none" stroke="#0f4c81" stroke-width="1.4"/>
+                <path d="{a0_path}" fill="none" stroke="#0f4c81" stroke-width="1.4"/>
+                <path d="{a1c_path}" fill="#c0392b" fill-opacity="0.12" stroke="#c0392b" stroke-width="1.6"/>
+                <text x="60" y="{baseline_y + 12}" font-size="6" text-anchor="middle" fill="#555">P2/P3</text>
+                <text x="95" y="{baseline_y + 12}" font-size="6" text-anchor="middle" fill="#555">A0</text>
+                <text x="{a1c_retention_x:.1f}" y="{max(a1c_peak_y - 6, 12):.1f}" font-size="6.5" font-weight="bold" text-anchor="middle" fill="#c0392b">A1c</text>
+                <text x="{chart_w - 12}" y="{baseline_y + 12}" font-size="6" text-anchor="end" fill="#777">Time (min)</text>
+            </svg>
+            <div class="hba1c-chromatogram-result">HbA1c: <b>{a1c:.1f}%</b></div>
+        </div>
+        """
 
     absolute_diff_html = ""
     if is_fbc and total_wbc_value is not None and differential_percentages:
@@ -6892,6 +7017,36 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
         # share its exact column widths/alignment/borders instead of a
         # separate standalone table.
         rows_html += diff_section_html
+
+    # Results table, optionally placed side-by-side with the HbA1c
+    # chromatogram on the right. For every other test this renders
+    # byte-for-byte the same standalone table as before.
+    results_table_html = f"""
+            <table class="report-table">
+                <thead>
+                    <tr>
+                        {f'<th style="width:{col_widths[0]:.2f}%;text-align:{align_inv};">Investigation</th>' if align_inv != "none" else ""}
+                        {f'<th style="width:{col_widths[1]:.2f}%;text-align:{align_res};">Result</th>' if align_res != "none" else ""}
+                        {f'<th style="width:{col_widths[2]:.2f}%;text-align:{align_flag};">Flag</th>' if align_flag != "none" else ""}
+                        {f'<th style="width:{col_widths[3]:.2f}%;text-align:{align_unit};">Unit</th>' if align_unit != "none" else ""}
+                        {f'<th style="width:{col_widths[4]:.2f}%;text-align:{align_ref};">Reference Range</th>' if align_ref != "none" else ""}
+                    </tr>
+                </thead>
+                <tbody>
+                    {rows_html}
+                </tbody>
+            </table>
+    """
+
+    if is_hba1c and hba1c_chromatogram_svg:
+        results_section_html = f"""
+            <div style="display:flex; gap:14px; align-items:flex-start;">
+                <div style="flex:1 1 62%; min-width:0;">{results_table_html}</div>
+                <div style="flex:1 1 38%; min-width:0;">{hba1c_chromatogram_svg}</div>
+            </div>
+        """
+    else:
+        results_section_html = results_table_html
 
     barcode_url = f"https://barcode.tec-it.com/barcode.ashx?data={ref_no}&code=Code128&dpi=96&hidehrt=true"
     download_url = str(request.base_url).rstrip("/") + f"/report-download/{patient_id}/{test_id}"
@@ -7023,6 +7178,30 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
             .test-title-bar {{ text-align: center; font-weight: bold; font-size: var(--dynamic-header-font-size); margin: 8px 0 5px 0; color: #000; text-transform: uppercase; letter-spacing: 0.5px; }}
 
             .report-table {{ width: 100%; border-collapse: collapse; margin-top: 3px; font-size: var(--dynamic-font-size); table-layout: fixed; }}
+
+            /* HbA1c HPLC chromatogram panel (fix #4) - sits beside the
+               results table only when rendering an HbA1c report. */
+            .hba1c-chromatogram-box {{
+                border: 1px solid #cbd5e1;
+                border-radius: 4px;
+                padding: 8px 10px 6px 10px;
+                background: rgba(255,255,255,0.85);
+            }}
+            .hba1c-chromatogram-title {{
+                font-size: 9px;
+                font-weight: bold;
+                color: #0f4c81;
+                text-transform: uppercase;
+                letter-spacing: 0.4px;
+                margin-bottom: 4px;
+                text-align: center;
+            }}
+            .hba1c-chromatogram-result {{
+                text-align: center;
+                font-size: 10px;
+                color: #000;
+                margin-top: 4px;
+            }}
             .report-table th {{ background: none; color: #000; border-top: 1px solid #000; border-bottom: 1px solid #000; padding: var(--dynamic-row-padding) 7px; font-size: var(--dynamic-header-font-size) !important; font-weight: bold; box-sizing: border-box; line-height: var(--dynamic-line-height); }}
             .report-table td {{ box-sizing: border-box; overflow-wrap: anywhere; word-break: normal; line-height: var(--dynamic-line-height); }}
             
@@ -7188,20 +7367,7 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
 
             <div class="test-title-bar">{test_name}</div>
 
-            <table class="report-table">
-                <thead>
-                    <tr>
-                        {f'<th style="width:{col_widths[0]:.2f}%;text-align:{align_inv};">Investigation</th>' if align_inv != "none" else ""}
-                        {f'<th style="width:{col_widths[1]:.2f}%;text-align:{align_res};">Result</th>' if align_res != "none" else ""}
-                        {f'<th style="width:{col_widths[2]:.2f}%;text-align:{align_flag};">Flag</th>' if align_flag != "none" else ""}
-                        {f'<th style="width:{col_widths[3]:.2f}%;text-align:{align_unit};">Unit</th>' if align_unit != "none" else ""}
-                        {f'<th style="width:{col_widths[4]:.2f}%;text-align:{align_ref};">Reference Range</th>' if align_ref != "none" else ""}
-                    </tr>
-                </thead>
-                <tbody>
-                    {rows_html}
-                </tbody>
-            </table>
+            {results_section_html}
 
             {absolute_diff_html}
 
