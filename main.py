@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 from urllib.parse import quote
 from typing import Optional
 from fastapi import FastAPI, Form, Request, Query, Response
-from fastapi.responses import HTMLResponse, RedirectResponse, FileResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.responses import Response as StarletteResponse
 from contextlib import asynccontextmanager
@@ -329,38 +329,6 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(lifespan=lifespan)
 
-# -------------------------------------------------------------
-# Explicit routes for the three brand images, which actually live in the
-# project ROOT directory rather than inside a /static subfolder. These
-# are registered BEFORE the generic app.mount("/static", ...) below is
-# added to the router, which matters: Starlette matches routes in the
-# order they were added to the app, so an exact-path route registered
-# first takes priority over a broader prefix Mount registered after it.
-# Any other /static/* path (if you ever add one) still falls through to
-# the mount as a fallback. FileResponse 404s cleanly if a file is ever
-# missing, instead of crashing the app.
-def _root_file_response(filename: str):
-    path = os.path.join(BASE_DIR, filename)
-    if not os.path.isfile(path):
-        return HTMLResponse(f"<h3>{filename} not found on server.</h3>", status_code=404)
-    return FileResponse(path)
-
-
-@app.get("/static/logo.png")
-def serve_logo_png():
-    return _root_file_response("logo.png")
-
-
-@app.get("/static/letterhead.png")
-def serve_letterhead_png():
-    return _root_file_response("letterhead.png")
-
-
-@app.get("/static/signature.png")
-def serve_signature_png():
-    return _root_file_response("signature.png")
-
-
 # Static files folder configuration
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 # Guarded: Vercel's deployment root is read-only, so os.makedirs() can
@@ -428,8 +396,8 @@ DEFAULT_PRINT_SETTINGS = {
     "default_letterhead": 0,
     "patient_box_font_size_px": 11,
     "patient_box_padding_px": 4,
-    "mlt_signature_font_px": 9.5,
-    "mlt_details_font_px": 8.5,
+    "mlt_signature_font_size_px": 9,
+    "mlt_details_font_size_px": 8,
 }
 
 
@@ -448,7 +416,7 @@ def get_print_settings() -> dict:
             SELECT row_padding_px, base_font_size_px, header_font_size_px,
                    line_height, footer_gap_px, page_side_margin_mm, default_letterhead,
                    patient_box_font_size_px, patient_box_padding_px,
-                   mlt_signature_font_px, mlt_details_font_px
+                   mlt_signature_font_size_px, mlt_details_font_size_px
             FROM system_print_settings WHERE id = 1
         """)
         row = cursor.fetchone()
@@ -641,7 +609,7 @@ def login_page(error: str = ""):
     <!DOCTYPE html>
     <html lang="en">
     <head>
-        <title>Prime Medical Laboratory - Login</title>
+        <title>MEDISTAR MEDICAL LABORATORY - Login</title>
         <style>
             body {{ font-family: Arial, sans-serif; background: #f4f7fb; display: flex; justify-content: center; align-items: center; height: 100vh; margin: 0; }}
             .login-card {{ background: white; padding: 30px; border-radius: 10px; box-shadow: 0 4px 12px rgba(0,0,0,0.1); width: 400px; border-top: 5px solid #0f4c81; }}
@@ -657,8 +625,8 @@ def login_page(error: str = ""):
     </head>
     <body>
         <div class="login-card">
-            <img src="/static/logo.png" alt="Prime Medical Laboratory Logo" class="login-logo">
-            <h2>Prime Medical Laboratory</h2>
+            <img src="/static/logo.png" alt="Medistar Medical Laboratory Logo" class="login-logo">
+            <h2>MEDISTAR MEDICAL LABORATORY</h2>
             <p class="sub">Sign in to your account</p>
             {error_html}
             <form method="POST" action="/login">
@@ -1239,20 +1207,20 @@ def init_db():
     except sqlite3.OperationalError:
         pass
     try:
-        cursor.execute("ALTER TABLE system_print_settings ADD COLUMN mlt_signature_font_px REAL DEFAULT 9.5")
+        cursor.execute("ALTER TABLE system_print_settings ADD COLUMN mlt_signature_font_size_px INTEGER DEFAULT 9")
         conn.commit()
     except sqlite3.OperationalError:
         pass
     try:
-        cursor.execute("ALTER TABLE system_print_settings ADD COLUMN mlt_details_font_px REAL DEFAULT 8.5")
+        cursor.execute("ALTER TABLE system_print_settings ADD COLUMN mlt_details_font_size_px INTEGER DEFAULT 8")
         conn.commit()
     except sqlite3.OperationalError:
         pass
 
     cursor.execute("""
         INSERT OR IGNORE INTO system_print_settings
-            (id, row_padding_px, base_font_size_px, header_font_size_px, line_height, footer_gap_px, page_side_margin_mm, default_letterhead, patient_box_font_size_px, patient_box_padding_px, mlt_signature_font_px, mlt_details_font_px, updated_at)
-        VALUES (1, 4, 11, 11, 1.25, 18, 15, 0, 11, 4, 9.5, 8.5, NULL)
+            (id, row_padding_px, base_font_size_px, header_font_size_px, line_height, footer_gap_px, page_side_margin_mm, default_letterhead, patient_box_font_size_px, patient_box_padding_px, mlt_signature_font_size_px, mlt_details_font_size_px, updated_at)
+        VALUES (1, 4, 11, 11, 1.25, 18, 15, 0, 11, 4, 9, 8, NULL)
     """)
     conn.commit()
 
@@ -1648,7 +1616,7 @@ def dashboard():
         <!-- Modern Header -->
         <div class="header">
             <div>
-                <h2><i class="fa-solid fa-flask-vial"></i> Prime Medical Laboratory</h2>
+                <h2><i class="fa-solid fa-flask-vial"></i> MEDISTAR MEDICAL LABORATORY</h2>
                 <p>Patient & Laboratory Report Management System</p>
             </div>
             <div class="header-right">
@@ -2208,7 +2176,7 @@ def reports_page(request: Request, start_date: str = "", end_date: str = "", rep
     <body>
         <div class="header no-print">
             <div>
-                <h2>Prime Medical Laboratory - REPORTS</h2>
+                <h2>MEDISTAR MEDICAL LABORATORY - REPORTS</h2>
             </div>
             <div>
                 <a href="/dashboard" class="btn-secondary" style="padding: 6px 14px; font-size: 13px;">← Back to Dashboard</a>
@@ -2248,7 +2216,7 @@ def reports_page(request: Request, start_date: str = "", end_date: str = "", rep
                         <p style="margin: 4px 0 0 0; font-size: 12px; color: var(--text-muted);">Date Range: {start_date if start_date else 'All Time'} to {end_date if end_date else 'Present'}</p>
                     </div>
                     <div>
-                        <span style="font-size: 12px; font-weight: bold; color: var(--text-muted);">Prime Medical Laboratory</span>
+                        <span style="font-size: 12px; font-weight: bold; color: var(--text-muted);">MEDISTAR MEDICAL LABORATORY</span>
                     </div>
                 </div>
 
@@ -6079,7 +6047,7 @@ def report_download(patient_id: int, test_id: int, request: Request):
     except Exception as exc:
         return HTMLResponse(content=f"<h3>Unable to generate PDF: {html.escape(str(exc))}</h3>", status_code=500)
 
-    safe_name = re.sub(r"[^A-Za-z0-9_-]+", "_", f"PRIME_{patient_id}_{test_id}").strip("_") or "PRIME_REPORT"
+    safe_name = re.sub(r"[^A-Za-z0-9_-]+", "_", f"MEDISTAR_{patient_id}_{test_id}").strip("_") or "MEDISTAR_REPORT"
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
@@ -6407,14 +6375,14 @@ def print_settings_page(request: Request, saved: int = 0):
                     </div>
                     <div class="field-row">
                         <div class="field">
-                            <label>MLT Signature Name Font Size (px)</label>
-                            <input type="number" name="mlt_signature_font_px" min="6" max="14" step="0.5" value="{s['mlt_signature_font_px']}">
-                            <span class="hint">Size of the signed MLT name (e.g. "W.C.M.A.Fernando").</span>
+                            <label>MLT Signature Font Size (px)</label>
+                            <input type="number" name="mlt_signature_font_size_px" min="6" max="20" step="1" value="{s['mlt_signature_font_size_px']}">
+                            <span class="hint">Size of the signed technologist's name under the signature image.</span>
                         </div>
                         <div class="field">
                             <label>MLT Details Font Size (px)</label>
-                            <input type="number" name="mlt_details_font_px" min="6" max="14" step="0.5" value="{s['mlt_details_font_px']}">
-                            <span class="hint">Size of the title/SLMC No lines and "Printed on" text.</span>
+                            <input type="number" name="mlt_details_font_size_px" min="6" max="20" step="1" value="{s['mlt_details_font_size_px']}">
+                            <span class="hint">Size of the designation and registration number lines below the name.</span>
                         </div>
                     </div>
                     <div class="toggle-row">
@@ -6451,8 +6419,8 @@ async def print_settings_save(request: Request):
     default_letterhead = 1 if form_data.get("default_letterhead") else 0
     patient_box_font_size_px = int(_clamp(form_data.get("patient_box_font_size_px"), 7, 16, DEFAULT_PRINT_SETTINGS["patient_box_font_size_px"]))
     patient_box_padding_px = int(_clamp(form_data.get("patient_box_padding_px"), 0, 15, DEFAULT_PRINT_SETTINGS["patient_box_padding_px"]))
-    mlt_signature_font_px = _clamp(form_data.get("mlt_signature_font_px"), 6, 14, DEFAULT_PRINT_SETTINGS["mlt_signature_font_px"])
-    mlt_details_font_px = _clamp(form_data.get("mlt_details_font_px"), 6, 14, DEFAULT_PRINT_SETTINGS["mlt_details_font_px"])
+    mlt_signature_font_size_px = int(_clamp(form_data.get("mlt_signature_font_size_px"), 6, 20, DEFAULT_PRINT_SETTINGS["mlt_signature_font_size_px"]))
+    mlt_details_font_size_px = int(_clamp(form_data.get("mlt_details_font_size_px"), 6, 20, DEFAULT_PRINT_SETTINGS["mlt_details_font_size_px"]))
 
     conn = get_db_connection()
     cursor = conn.cursor()
@@ -6461,13 +6429,13 @@ async def print_settings_save(request: Request):
         SET row_padding_px = ?, base_font_size_px = ?, header_font_size_px = ?,
             line_height = ?, footer_gap_px = ?, page_side_margin_mm = ?,
             default_letterhead = ?, patient_box_font_size_px = ?, patient_box_padding_px = ?,
-            mlt_signature_font_px = ?, mlt_details_font_px = ?,
+            mlt_signature_font_size_px = ?, mlt_details_font_size_px = ?,
             updated_at = ?
         WHERE id = 1
     """, (row_padding_px, base_font_size_px, header_font_size_px, line_height,
           footer_gap_px, page_side_margin_mm, default_letterhead,
           patient_box_font_size_px, patient_box_padding_px,
-          mlt_signature_font_px, mlt_details_font_px,
+          mlt_signature_font_size_px, mlt_details_font_size_px,
           now_colombo().isoformat(timespec="seconds")))
     conn.commit()
     conn.close()
@@ -6489,13 +6457,13 @@ def print_settings_reset(request: Request):
         SET row_padding_px = ?, base_font_size_px = ?, header_font_size_px = ?,
             line_height = ?, footer_gap_px = ?, page_side_margin_mm = ?,
             default_letterhead = ?, patient_box_font_size_px = ?, patient_box_padding_px = ?,
-            mlt_signature_font_px = ?, mlt_details_font_px = ?,
+            mlt_signature_font_size_px = ?, mlt_details_font_size_px = ?,
             updated_at = ?
         WHERE id = 1
     """, (d["row_padding_px"], d["base_font_size_px"], d["header_font_size_px"],
           d["line_height"], d["footer_gap_px"], d["page_side_margin_mm"],
           d["default_letterhead"], d["patient_box_font_size_px"], d["patient_box_padding_px"],
-          d["mlt_signature_font_px"], d["mlt_details_font_px"],
+          d["mlt_signature_font_size_px"], d["mlt_details_font_size_px"],
           now_colombo().isoformat(timespec="seconds")))
     conn.commit()
     conn.close()
@@ -6526,7 +6494,7 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
     # Base URL for static images (Fixes 404 Not Found error for letterhead & signature)
     base_url_str = str(request.base_url).rstrip("/")
     letterhead_img_url = f"{base_url_str}/static/letterhead.png"
-    signature_img_url = f"{base_url_str}/static/signature.png"
+    signature_img_url = f"{base_url_str}/static/mlt_signature.png"
 
     # 1. Fetch Patient Details
     cursor.execute("SELECT * FROM patients WHERE id = ?", (patient_id,))
@@ -6957,7 +6925,7 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
     <!DOCTYPE html>
     <html>
     <head>
-        <title>Prime Medical Laboratory - Lab Report - {patient_name}</title>
+        <title>MEDISTAR MEDICAL LABORATORY - Lab Report - {patient_name}</title>
         <style>
             /* Print Layout Settings, admin-configurable at /print-settings.
                Every dynamic value in this stylesheet reads from these
@@ -6974,8 +6942,8 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
                 --dynamic-side-margin: {print_settings['page_side_margin_mm']}mm;
                 --dynamic-patient-font: {print_settings['patient_box_font_size_px']}px;
                 --dynamic-patient-padding: {print_settings['patient_box_padding_px']}px;
-                --dynamic-mlt-sig-font: {print_settings['mlt_signature_font_px']}px;
-                --dynamic-mlt-details-font: {print_settings['mlt_details_font_px']}px;
+                --dynamic-mlt-signature-font: {print_settings['mlt_signature_font_size_px']}px;
+                --dynamic-mlt-details-font: {print_settings['mlt_details_font_size_px']}px;
             }}
             body {{ font-family: Verdana, Geneva, sans-serif !important; font-size: var(--dynamic-font-size); background: #f0f2f5; margin: 0; padding: 20px; color: #000; }}
             .report-page, .report-page * {{ font-family: Verdana, Geneva, sans-serif !important; font-size: var(--dynamic-font-size) !important; }}
@@ -7000,27 +6968,24 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
 
             .patient-box {{ border: 1px solid #333; border-radius: 3px; padding: 10px 15px; margin-bottom: 12px; background: rgba(255,255,255,0.9); }}
 
-            /* Patient Details Box: back to table-layout FIXED, but with
-               more generous, safer column proportions than before.
-               table-layout:auto (tried previously) let a single long
-               value - a long patient name or a long doctor name in
-               "Referred By" - grow its own column at the expense of the
-               OTHER columns in that same row, which is exactly what
-               crowded/shifted the right-side block (Reference No,
-               Received On, etc.) and broke the clean two-column look.
-               FIXED guarantees a stable, predictable 50/50 split between
-               the left and right halves on every row, so the right block
-               always starts at exactly the same horizontal position -
-               it can never be pushed around by what the left side
-               contains. Long names are handled instead by giving the
-               value columns a generously wide, fixed share (36% each)
-               and letting them WRAP within that fixed width via
-               .hvalue's overflow-wrap below, rather than forcing the
-               column itself to expand and destabilize the layout. */
+            /* Patient Details Box: table-layout AUTO (not fixed) so the
+               browser/WeasyPrint's standard table layout algorithm sizes
+               each column to fit its actual content, borrowing space from
+               columns that don't need it. This is what lets the box scale
+               comfortably to 12-14px+ font sizes: a nowrap label like
+               "Reference No" or "Gender / Age" will never be truncated or
+               forced to wrap, because auto-layout always widens a column
+               to fit non-wrapping content rather than clipping it - it
+               only ever falls back to the <colgroup> percentages below as
+               a starting proportion, then grows columns as needed. Colon
+               alignment stays fully guaranteed either way: every row
+               shares the exact same 6 column widths, since it's one
+               table, so column 2's colon lines up down every row, and
+               column 5's colon lines up down every row. */
             .header-table {{ 
                 width: 100%; 
                 border-collapse: collapse; 
-                table-layout: fixed; 
+                table-layout: auto; 
                 font-size: var(--dynamic-patient-font) !important; 
             }}
             .header-table td {{ 
@@ -7028,31 +6993,28 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
                 vertical-align: middle; 
                 font-size: var(--dynamic-patient-font) !important;
             }}
-            /* Label cells: never wrap ("Gender / Age", "Referred By" must
-               stay on one line). Given a generous 16% fixed column width,
-               these comfortably fit across the whole allowed patient box
-               font size range (7-16px) without needing to steal space
-               from anywhere else. */
+            /* Label cells: never wrap ("Gender / Age" must stay on one
+               line) and always bold/black for consistent hierarchy. No
+               overflow:hidden here - with table-layout:auto the column
+               simply grows to fit this text instead of ever needing to
+               clip it. */
             .header-table td.hlabel {{ 
                 font-weight: bold; 
                 color: #000; 
                 white-space: nowrap; 
             }}
-            /* Colon cells: small fixed width, centered, so every colon in
-               a column sits at the exact same horizontal position down
-               every row - unaffected by whatever the label or value
-               columns contain. */
+            /* Colon cells: sized to their content (just ":"), so they
+               stay compact and centered - every colon in a column sits
+               at the exact same horizontal position across all rows. */
             .header-table td.hcolon {{ 
                 text-align: center; 
                 white-space: nowrap; 
                 width: 1%;
             }}
-            /* Value cells: 33% fixed width per side is enough for typical
-               long patient/doctor names, and anything longer wraps onto
-               a second line within that fixed width via overflow-wrap -
-               the column itself never grows or shrinks in response, which
-               is what keeps the right-side block stable and properly
-               aligned regardless of left-side content. */
+            /* Value cells: get all remaining space (auto-layout gives
+               unclaimed width to the most flexible columns), and still
+               wrap gracefully for unusually long text rather than
+               overflowing the box. */
             .header-table td.hvalue {{ 
                 overflow-wrap: break-word; 
                 word-break: break-word; 
@@ -7092,7 +7054,6 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
             
             .sig-wrapper-new {{ 
                 text-align: center; 
-                font-size: var(--dynamic-mlt-details-font) !important; 
                 min-width: 300px; 
                 /* Shifted further toward the right margin. Capped at the
                    page's own printable width (A4, 15mm side padding) -
@@ -7114,16 +7075,30 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
                 margin-bottom: -32px; 
                 margin-left: 10px; 
             }}
+            /* MLT Signature: the technologist's typed name under the
+               signature image. Independently adjustable at
+               /print-settings so it can be made larger/smaller without
+               touching the "MLT Details" lines below it. */
+            .mlt-name {{
+                font-size: var(--dynamic-mlt-signature-font) !important;
+                margin-bottom: 1px;
+                display: block;
+            }}
+            /* MLT Details: designation ("Medical Laboratory Technologist
+               (MLT)") and registration number lines. Independently
+               adjustable at /print-settings, separate from the name. */
+            .mlt-details {{
+                font-size: var(--dynamic-mlt-details-font) !important;
+                display: block;
+            }}
 
             /* "Printed on" now sits directly under the MLT/signature
                block (not centered under the whole page), with a
-               one-line gap, and no divider line above it. Tied to the
-               same MLT Details font size control since it's part of the
-               same footer text block. */
+               one-line gap, and no divider line above it. */
             .printed-on-line {{
                 margin-top: 14px;
                 text-align: center;
-                font-size: var(--dynamic-mlt-details-font) !important;
+                font-size: 8.5px !important;
                 font-weight: 700;
                 color: #000;
             }}
@@ -7161,12 +7136,12 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
             <div class="patient-box">
                 <table class="header-table">
                     <colgroup>
-                        <col style="width:16%;">
+                        <col style="width:12%;">
                         <col style="width:1%;">
-                        <col style="width:33%;">
-                        <col style="width:16%;">
+                        <col style="width:40%;">
+                        <col style="width:12%;">
                         <col style="width:1%;">
-                        <col style="width:33%;">
+                        <col style="width:34%;">
                     </colgroup>
                     <tr>
                         <td class="hlabel">Patient Name</td>
@@ -7244,9 +7219,9 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
                     </div>
                     <div class="sig-wrapper-new">
                         <img src="{signature_img_url}" alt="MLT Signature" class="sig-img-new" onerror="this.style.display='none';">
-                        <b style="margin-bottom: 1px; font-size: var(--dynamic-mlt-sig-font) !important;">W.C.M.A.Fernando</b>
-                        <span style="font-size: var(--dynamic-mlt-details-font) !important; color: #222; margin-bottom: 1px; display: block;">Medical Laboratory Technologist (MLT)</span>
-                        <span style="font-size: var(--dynamic-mlt-details-font) !important; color: #444; display: block;">SLMC No 2866</span>
+                        <b class="mlt-name">S.P.Jananga</b>
+                        <span class="mlt-details" style="color: #222;">Medical Laboratory Technologist (MLT)</span>
+                        <span class="mlt-details" style="color: #444;">SLMC No 2867</span>
                         <div class="printed-on-line">Printed on: {printed_on}</div>
                     </div>
                 </div>
