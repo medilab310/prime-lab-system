@@ -428,6 +428,8 @@ DEFAULT_PRINT_SETTINGS = {
     "default_letterhead": 0,
     "patient_box_font_size_px": 11,
     "patient_box_padding_px": 4,
+    "mlt_signature_font_px": 9.5,
+    "mlt_details_font_px": 8.5,
 }
 
 
@@ -445,7 +447,8 @@ def get_print_settings() -> dict:
         cursor.execute("""
             SELECT row_padding_px, base_font_size_px, header_font_size_px,
                    line_height, footer_gap_px, page_side_margin_mm, default_letterhead,
-                   patient_box_font_size_px, patient_box_padding_px
+                   patient_box_font_size_px, patient_box_padding_px,
+                   mlt_signature_font_px, mlt_details_font_px
             FROM system_print_settings WHERE id = 1
         """)
         row = cursor.fetchone()
@@ -1235,11 +1238,21 @@ def init_db():
         conn.commit()
     except sqlite3.OperationalError:
         pass
+    try:
+        cursor.execute("ALTER TABLE system_print_settings ADD COLUMN mlt_signature_font_px REAL DEFAULT 9.5")
+        conn.commit()
+    except sqlite3.OperationalError:
+        pass
+    try:
+        cursor.execute("ALTER TABLE system_print_settings ADD COLUMN mlt_details_font_px REAL DEFAULT 8.5")
+        conn.commit()
+    except sqlite3.OperationalError:
+        pass
 
     cursor.execute("""
         INSERT OR IGNORE INTO system_print_settings
-            (id, row_padding_px, base_font_size_px, header_font_size_px, line_height, footer_gap_px, page_side_margin_mm, default_letterhead, patient_box_font_size_px, patient_box_padding_px, updated_at)
-        VALUES (1, 4, 11, 11, 1.25, 18, 15, 0, 11, 4, NULL)
+            (id, row_padding_px, base_font_size_px, header_font_size_px, line_height, footer_gap_px, page_side_margin_mm, default_letterhead, patient_box_font_size_px, patient_box_padding_px, mlt_signature_font_px, mlt_details_font_px, updated_at)
+        VALUES (1, 4, 11, 11, 1.25, 18, 15, 0, 11, 4, 9.5, 8.5, NULL)
     """)
     conn.commit()
 
@@ -6392,6 +6405,18 @@ def print_settings_page(request: Request, saved: int = 0):
                             <span class="hint">Vertical spacing inside the patient details box.</span>
                         </div>
                     </div>
+                    <div class="field-row">
+                        <div class="field">
+                            <label>MLT Signature Name Font Size (px)</label>
+                            <input type="number" name="mlt_signature_font_px" min="6" max="14" step="0.5" value="{s['mlt_signature_font_px']}">
+                            <span class="hint">Size of the signed MLT name (e.g. "W.C.M.A.Fernando").</span>
+                        </div>
+                        <div class="field">
+                            <label>MLT Details Font Size (px)</label>
+                            <input type="number" name="mlt_details_font_px" min="6" max="14" step="0.5" value="{s['mlt_details_font_px']}">
+                            <span class="hint">Size of the title/SLMC No lines and "Printed on" text.</span>
+                        </div>
+                    </div>
                     <div class="toggle-row">
                         <input type="checkbox" id="default_letterhead" name="default_letterhead" value="1" {"checked" if s['default_letterhead'] else ""} style="width:18px; height:18px;">
                         <label for="default_letterhead" style="margin:0; font-size:14px;">Show digital letterhead by default when opening a report</label>
@@ -6426,6 +6451,8 @@ async def print_settings_save(request: Request):
     default_letterhead = 1 if form_data.get("default_letterhead") else 0
     patient_box_font_size_px = int(_clamp(form_data.get("patient_box_font_size_px"), 7, 16, DEFAULT_PRINT_SETTINGS["patient_box_font_size_px"]))
     patient_box_padding_px = int(_clamp(form_data.get("patient_box_padding_px"), 0, 15, DEFAULT_PRINT_SETTINGS["patient_box_padding_px"]))
+    mlt_signature_font_px = _clamp(form_data.get("mlt_signature_font_px"), 6, 14, DEFAULT_PRINT_SETTINGS["mlt_signature_font_px"])
+    mlt_details_font_px = _clamp(form_data.get("mlt_details_font_px"), 6, 14, DEFAULT_PRINT_SETTINGS["mlt_details_font_px"])
 
     conn = get_db_connection()
     cursor = conn.cursor()
@@ -6434,11 +6461,13 @@ async def print_settings_save(request: Request):
         SET row_padding_px = ?, base_font_size_px = ?, header_font_size_px = ?,
             line_height = ?, footer_gap_px = ?, page_side_margin_mm = ?,
             default_letterhead = ?, patient_box_font_size_px = ?, patient_box_padding_px = ?,
+            mlt_signature_font_px = ?, mlt_details_font_px = ?,
             updated_at = ?
         WHERE id = 1
     """, (row_padding_px, base_font_size_px, header_font_size_px, line_height,
           footer_gap_px, page_side_margin_mm, default_letterhead,
           patient_box_font_size_px, patient_box_padding_px,
+          mlt_signature_font_px, mlt_details_font_px,
           now_colombo().isoformat(timespec="seconds")))
     conn.commit()
     conn.close()
@@ -6460,11 +6489,13 @@ def print_settings_reset(request: Request):
         SET row_padding_px = ?, base_font_size_px = ?, header_font_size_px = ?,
             line_height = ?, footer_gap_px = ?, page_side_margin_mm = ?,
             default_letterhead = ?, patient_box_font_size_px = ?, patient_box_padding_px = ?,
+            mlt_signature_font_px = ?, mlt_details_font_px = ?,
             updated_at = ?
         WHERE id = 1
     """, (d["row_padding_px"], d["base_font_size_px"], d["header_font_size_px"],
           d["line_height"], d["footer_gap_px"], d["page_side_margin_mm"],
           d["default_letterhead"], d["patient_box_font_size_px"], d["patient_box_padding_px"],
+          d["mlt_signature_font_px"], d["mlt_details_font_px"],
           now_colombo().isoformat(timespec="seconds")))
     conn.commit()
     conn.close()
@@ -6943,6 +6974,8 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
                 --dynamic-side-margin: {print_settings['page_side_margin_mm']}mm;
                 --dynamic-patient-font: {print_settings['patient_box_font_size_px']}px;
                 --dynamic-patient-padding: {print_settings['patient_box_padding_px']}px;
+                --dynamic-mlt-sig-font: {print_settings['mlt_signature_font_px']}px;
+                --dynamic-mlt-details-font: {print_settings['mlt_details_font_px']}px;
             }}
             body {{ font-family: Verdana, Geneva, sans-serif !important; font-size: var(--dynamic-font-size); background: #f0f2f5; margin: 0; padding: 20px; color: #000; }}
             .report-page, .report-page * {{ font-family: Verdana, Geneva, sans-serif !important; font-size: var(--dynamic-font-size) !important; }}
@@ -6967,24 +7000,27 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
 
             .patient-box {{ border: 1px solid #333; border-radius: 3px; padding: 10px 15px; margin-bottom: 12px; background: rgba(255,255,255,0.9); }}
 
-            /* Patient Details Box: table-layout AUTO (not fixed) so the
-               browser/WeasyPrint's standard table layout algorithm sizes
-               each column to fit its actual content, borrowing space from
-               columns that don't need it. This is what lets the box scale
-               comfortably to 12-14px+ font sizes: a nowrap label like
-               "Reference No" or "Gender / Age" will never be truncated or
-               forced to wrap, because auto-layout always widens a column
-               to fit non-wrapping content rather than clipping it - it
-               only ever falls back to the <colgroup> percentages below as
-               a starting proportion, then grows columns as needed. Colon
-               alignment stays fully guaranteed either way: every row
-               shares the exact same 6 column widths, since it's one
-               table, so column 2's colon lines up down every row, and
-               column 5's colon lines up down every row. */
+            /* Patient Details Box: back to table-layout FIXED, but with
+               more generous, safer column proportions than before.
+               table-layout:auto (tried previously) let a single long
+               value - a long patient name or a long doctor name in
+               "Referred By" - grow its own column at the expense of the
+               OTHER columns in that same row, which is exactly what
+               crowded/shifted the right-side block (Reference No,
+               Received On, etc.) and broke the clean two-column look.
+               FIXED guarantees a stable, predictable 50/50 split between
+               the left and right halves on every row, so the right block
+               always starts at exactly the same horizontal position -
+               it can never be pushed around by what the left side
+               contains. Long names are handled instead by giving the
+               value columns a generously wide, fixed share (36% each)
+               and letting them WRAP within that fixed width via
+               .hvalue's overflow-wrap below, rather than forcing the
+               column itself to expand and destabilize the layout. */
             .header-table {{ 
                 width: 100%; 
                 border-collapse: collapse; 
-                table-layout: auto; 
+                table-layout: fixed; 
                 font-size: var(--dynamic-patient-font) !important; 
             }}
             .header-table td {{ 
@@ -6992,28 +7028,31 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
                 vertical-align: middle; 
                 font-size: var(--dynamic-patient-font) !important;
             }}
-            /* Label cells: never wrap ("Gender / Age" must stay on one
-               line) and always bold/black for consistent hierarchy. No
-               overflow:hidden here - with table-layout:auto the column
-               simply grows to fit this text instead of ever needing to
-               clip it. */
+            /* Label cells: never wrap ("Gender / Age", "Referred By" must
+               stay on one line). Given a generous 16% fixed column width,
+               these comfortably fit across the whole allowed patient box
+               font size range (7-16px) without needing to steal space
+               from anywhere else. */
             .header-table td.hlabel {{ 
                 font-weight: bold; 
                 color: #000; 
                 white-space: nowrap; 
             }}
-            /* Colon cells: sized to their content (just ":"), so they
-               stay compact and centered - every colon in a column sits
-               at the exact same horizontal position across all rows. */
+            /* Colon cells: small fixed width, centered, so every colon in
+               a column sits at the exact same horizontal position down
+               every row - unaffected by whatever the label or value
+               columns contain. */
             .header-table td.hcolon {{ 
                 text-align: center; 
                 white-space: nowrap; 
                 width: 1%;
             }}
-            /* Value cells: get all remaining space (auto-layout gives
-               unclaimed width to the most flexible columns), and still
-               wrap gracefully for unusually long text rather than
-               overflowing the box. */
+            /* Value cells: 33% fixed width per side is enough for typical
+               long patient/doctor names, and anything longer wraps onto
+               a second line within that fixed width via overflow-wrap -
+               the column itself never grows or shrinks in response, which
+               is what keeps the right-side block stable and properly
+               aligned regardless of left-side content. */
             .header-table td.hvalue {{ 
                 overflow-wrap: break-word; 
                 word-break: break-word; 
@@ -7053,7 +7092,7 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
             
             .sig-wrapper-new {{ 
                 text-align: center; 
-                font-size: 8.5px !important; 
+                font-size: var(--dynamic-mlt-details-font) !important; 
                 min-width: 300px; 
                 /* Shifted further toward the right margin. Capped at the
                    page's own printable width (A4, 15mm side padding) -
@@ -7078,11 +7117,13 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
 
             /* "Printed on" now sits directly under the MLT/signature
                block (not centered under the whole page), with a
-               one-line gap, and no divider line above it. */
+               one-line gap, and no divider line above it. Tied to the
+               same MLT Details font size control since it's part of the
+               same footer text block. */
             .printed-on-line {{
                 margin-top: 14px;
                 text-align: center;
-                font-size: 8.5px !important;
+                font-size: var(--dynamic-mlt-details-font) !important;
                 font-weight: 700;
                 color: #000;
             }}
@@ -7203,9 +7244,9 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
                     </div>
                     <div class="sig-wrapper-new">
                         <img src="{signature_img_url}" alt="MLT Signature" class="sig-img-new" onerror="this.style.display='none';">
-                        <b style="margin-bottom: 1px;">W.C.M.A.Fernando</b>
-                        <span style="font-size: 8.5px; color: #222; margin-bottom: 1px; display: block;">Medical Laboratory Technologist (MLT)</span>
-                        <span style="font-size: 8.5px; color: #444; display: block;">SLMC No 2866</span>
+                        <b style="margin-bottom: 1px; font-size: var(--dynamic-mlt-sig-font) !important;">W.C.M.A.Fernando</b>
+                        <span style="font-size: var(--dynamic-mlt-details-font) !important; color: #222; margin-bottom: 1px; display: block;">Medical Laboratory Technologist (MLT)</span>
+                        <span style="font-size: var(--dynamic-mlt-details-font) !important; color: #444; display: block;">SLMC No 2866</span>
                         <div class="printed-on-line">Printed on: {printed_on}</div>
                     </div>
                 </div>
