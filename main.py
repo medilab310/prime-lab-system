@@ -6895,14 +6895,16 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
     is_fbc = test_code_val == "FBC" or "FULL BLOOD COUNT" in test_name.upper() or "FBC" in test_name.upper()
 
     # -----------------------------------------------------------------
-    # FIX #4: Dynamic HbA1c HPLC chromatogram graph.
+    # FIX #4: Dynamic HbA1c FIA (Fluorescence Immunoassay) result gauge.
     # A schematic (not a literal instrument trace, since we only ever
-    # have the summary % result, not raw absorbance data) two-peak HPLC
-    # chromatogram: a small early "P2/P3" peak, the main "HbA1c" peak
-    # (retention time + height driven by the actual entered % value),
-    # and the dominant "A0" peak. Purely a render-time SVG built from the
-    # already-displayed result - nothing is written to the database, and
-    # every other test's layout is completely untouched.
+    # have the summary % result, not a raw fluorescence trace) result
+    # gauge: a linear scale with Normal / Prediabetes / Diabetic-range
+    # zone bands and a marker plotted at the patient's actual measured
+    # value - the kind of visual an FIA analyzer/report actually produces
+    # (a single quantitative signal mapped to a result), not a multi-peak
+    # chromatogram. Purely a render-time SVG built from the already-
+    # displayed result - nothing is written to the database, and every
+    # other test's layout is completely untouched.
     # -----------------------------------------------------------------
     is_hba1c = (
         test_code_val == "HBA1C"
@@ -6910,59 +6912,50 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
         or "GLYCATED" in test_name.upper()
     )
 
-    hba1c_chromatogram_svg = ""
+    hba1c_fia_graph_svg = ""
     if is_hba1c and hba1c_value is not None:
-        # Clamp to a sane clinical display range so extreme/typo values
-        # can't push the peak off the chart.
+        # Clamp to a sane display range so extreme/typo values can't push
+        # the marker off the scale.
         a1c = max(3.0, min(hba1c_value, 18.0))
 
-        # HbA1c peak: height scales directly with the % result (higher
-        # HbA1c -> taller peak), and its retention time drifts slightly
-        # later as % rises - mirroring the real-world D-10/Bio-Rad HPLC
-        # behavior where the A1c peak shifts marginally with glycation
-        # level, giving the graph a genuinely "dynamic" look tied to the
-        # actual value rather than just a height change.
-        a1c_height_frac = 0.30 + (min(a1c, 16.0) - 3.0) / 13.0 * 0.55   # ~0.30 - 0.85
-        a1c_retention_x = 148 + (a1c - 3.0) * 2.2                       # drifts right as % rises
+        # Standard ADA reference thresholds for the zone bands.
+        scale_min, scale_max = 4.0, 14.0
+        prediabetes_start, diabetic_start = 5.7, 6.5
 
-        # A0 (normal adult Hb) peak: the dominant fraction, shrinking a
-        # little as HbA1c rises (schematically - not a literal 100%-A1c
-        # subtraction, real chromatograms aren't that simple, but this
-        # keeps the two peaks visually meaningful relative to each other).
-        a0_height_frac = max(0.55, 0.92 - a1c_height_frac * 0.35)
+        chart_w, chart_h = 260, 110
+        bar_x, bar_y, bar_w, bar_h = 18, 45, 224, 16
 
-        chart_w, chart_h = 260, 150
-        baseline_y = chart_h - 20
+        def _x_for(value):
+            v = max(scale_min, min(value, scale_max))
+            return bar_x + (v - scale_min) / (scale_max - scale_min) * bar_w
 
-        def _peak_path(center_x, height_frac, width=16):
-            peak_y = baseline_y - (height_frac * (baseline_y - 15))
-            return (
-                f"M {center_x - width} {baseline_y} "
-                f"Q {center_x - width * 0.35} {baseline_y} {center_x - width * 0.15} {peak_y + (baseline_y - peak_y) * 0.25} "
-                f"Q {center_x} {peak_y} {center_x + width * 0.15} {peak_y + (baseline_y - peak_y) * 0.25} "
-                f"Q {center_x + width * 0.35} {baseline_y} {center_x + width} {baseline_y}"
-            )
+        normal_end_x = _x_for(prediabetes_start)
+        prediabetes_end_x = _x_for(diabetic_start)
+        marker_x = _x_for(a1c)
 
-        p2_path = _peak_path(60, 0.12, width=10)
-        a0_path = _peak_path(95, a0_height_frac, width=14)
-        a1c_path = _peak_path(a1c_retention_x, a1c_height_frac, width=13)
-        a1c_peak_y = baseline_y - (a1c_height_frac * (baseline_y - 15))
+        if a1c < prediabetes_start:
+            category, category_color = "Normal", "#2e7d32"
+        elif a1c < diabetic_start:
+            category, category_color = "Prediabetes", "#f39c12"
+        else:
+            category, category_color = "Diabetic range", "#c0392b"
 
-        hba1c_chromatogram_svg = f"""
-        <div class="hba1c-chromatogram-box">
-            <div class="hba1c-chromatogram-title">HPLC Chromatogram</div>
+        hba1c_fia_graph_svg = f"""
+        <div class="hba1c-fia-box">
+            <div class="hba1c-fia-title">Fluorescence Immunoassay (FIA)</div>
             <svg viewBox="0 0 {chart_w} {chart_h}" xmlns="http://www.w3.org/2000/svg" style="width:100%; height:auto;">
-                <line x1="20" y1="{baseline_y}" x2="{chart_w - 10}" y2="{baseline_y}" stroke="#333" stroke-width="1"/>
-                <line x1="20" y1="15" x2="20" y2="{baseline_y}" stroke="#333" stroke-width="1"/>
-                <path d="{p2_path}" fill="none" stroke="#0f4c81" stroke-width="1.4"/>
-                <path d="{a0_path}" fill="none" stroke="#0f4c81" stroke-width="1.4"/>
-                <path d="{a1c_path}" fill="#c0392b" fill-opacity="0.12" stroke="#c0392b" stroke-width="1.6"/>
-                <text x="60" y="{baseline_y + 12}" font-size="6" text-anchor="middle" fill="#555">P2/P3</text>
-                <text x="95" y="{baseline_y + 12}" font-size="6" text-anchor="middle" fill="#555">A0</text>
-                <text x="{a1c_retention_x:.1f}" y="{max(a1c_peak_y - 6, 12):.1f}" font-size="6.5" font-weight="bold" text-anchor="middle" fill="#c0392b">A1c</text>
-                <text x="{chart_w - 12}" y="{baseline_y + 12}" font-size="6" text-anchor="end" fill="#777">Time (min)</text>
+                <rect x="{bar_x:.1f}" y="{bar_y}" width="{normal_end_x - bar_x:.1f}" height="{bar_h}" fill="#2e7d32" opacity="0.75"/>
+                <rect x="{normal_end_x:.1f}" y="{bar_y}" width="{prediabetes_end_x - normal_end_x:.1f}" height="{bar_h}" fill="#f39c12" opacity="0.8"/>
+                <rect x="{prediabetes_end_x:.1f}" y="{bar_y}" width="{bar_x + bar_w - prediabetes_end_x:.1f}" height="{bar_h}" fill="#c0392b" opacity="0.75"/>
+                <rect x="{bar_x}" y="{bar_y}" width="{bar_w}" height="{bar_h}" fill="none" stroke="#333" stroke-width="1"/>
+                <polygon points="{marker_x - 5:.1f},{bar_y - 9} {marker_x + 5:.1f},{bar_y - 9} {marker_x:.1f},{bar_y - 1}" fill="#000"/>
+                <line x1="{marker_x:.1f}" y1="{bar_y}" x2="{marker_x:.1f}" y2="{bar_y + bar_h}" stroke="#000" stroke-width="1.5"/>
+                <text x="{bar_x}" y="{bar_y + bar_h + 11}" font-size="6" fill="#555">{scale_min:.0f}%</text>
+                <text x="{normal_end_x:.1f}" y="{bar_y + bar_h + 11}" font-size="6" fill="#555" text-anchor="middle">{prediabetes_start}%</text>
+                <text x="{prediabetes_end_x:.1f}" y="{bar_y + bar_h + 11}" font-size="6" fill="#555" text-anchor="middle">{diabetic_start}%</text>
+                <text x="{bar_x + bar_w}" y="{bar_y + bar_h + 11}" font-size="6" fill="#555" text-anchor="end">{scale_max:.0f}%</text>
             </svg>
-            <div class="hba1c-chromatogram-result">HbA1c: <b>{a1c:.1f}%</b></div>
+            <div class="hba1c-fia-result">HbA1c: <b>{a1c:.1f}%</b> &nbsp; <span style="color:{category_color}; font-weight:bold;">({category})</span></div>
         </div>
         """
 
@@ -7018,9 +7011,8 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
         # separate standalone table.
         rows_html += diff_section_html
 
-    # Results table, optionally placed side-by-side with the HbA1c
-    # chromatogram on the right. For every other test this renders
-    # byte-for-byte the same standalone table as before.
+    # Results table always renders full-width now - the FIA graph moves
+    # below the table (fix #2), not beside it.
     results_table_html = f"""
             <table class="report-table">
                 <thead>
@@ -7037,16 +7029,26 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
                 </tbody>
             </table>
     """
+    results_section_html = results_table_html
 
-    if is_hba1c and hba1c_chromatogram_svg:
-        results_section_html = f"""
-            <div style="display:flex; gap:14px; align-items:flex-start;">
-                <div style="flex:1 1 62%; min-width:0;">{results_table_html}</div>
-                <div style="flex:1 1 38%; min-width:0;">{hba1c_chromatogram_svg}</div>
+    # Section below the results table: for every test other than HbA1c,
+    # this is exactly the same stacked note/description blocks as before.
+    # For HbA1c specifically, the description/comments sit on the left
+    # and the FIA graph sits neatly on the right (fix #2).
+    description_html = (
+        ("<div class='report-note'><b>Note:</b> " + comment_text + "</div>" if comment_text else "")
+        + test_notes_html
+    )
+
+    if is_hba1c and hba1c_fia_graph_svg:
+        below_results_html = f"""
+            <div style="display:flex; gap:14px; align-items:flex-start; margin-top:6px;">
+                <div style="flex:1 1 60%; min-width:0;">{description_html}</div>
+                <div style="flex:1 1 40%; min-width:0;">{hba1c_fia_graph_svg}</div>
             </div>
         """
     else:
-        results_section_html = results_table_html
+        below_results_html = description_html
 
     barcode_url = f"https://barcode.tec-it.com/barcode.ashx?data={ref_no}&code=Code128&dpi=96&hidehrt=true"
     download_url = str(request.base_url).rstrip("/") + f"/report-download/{patient_id}/{test_id}"
@@ -7179,15 +7181,16 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
 
             .report-table {{ width: 100%; border-collapse: collapse; margin-top: 3px; font-size: var(--dynamic-font-size); table-layout: fixed; }}
 
-            /* HbA1c HPLC chromatogram panel (fix #4) - sits beside the
-               results table only when rendering an HbA1c report. */
-            .hba1c-chromatogram-box {{
+            /* HbA1c FIA (Fluorescence Immunoassay) result gauge (fix #4)
+               - sits to the right of the description/comments, below the
+               results table, only when rendering an HbA1c report. */
+            .hba1c-fia-box {{
                 border: 1px solid #cbd5e1;
                 border-radius: 4px;
                 padding: 8px 10px 6px 10px;
                 background: rgba(255,255,255,0.85);
             }}
-            .hba1c-chromatogram-title {{
+            .hba1c-fia-title {{
                 font-size: 9px;
                 font-weight: bold;
                 color: #0f4c81;
@@ -7196,7 +7199,7 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
                 margin-bottom: 4px;
                 text-align: center;
             }}
-            .hba1c-chromatogram-result {{
+            .hba1c-fia-result {{
                 text-align: center;
                 font-size: 10px;
                 color: #000;
@@ -7371,8 +7374,7 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
 
             {absolute_diff_html}
 
-            {"<div class='report-note'><b>Note:</b> " + comment_text + "</div>" if comment_text else ""}
-            {test_notes_html}
+            {below_results_html}
             <hr class="section-divider">
             <div class="end-report-text">*** END OF REPORT ***</div>
 
