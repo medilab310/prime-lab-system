@@ -609,7 +609,7 @@ def login_page(error: str = ""):
     <!DOCTYPE html>
     <html lang="en">
     <head>
-        <title>MEDISTAR MEDICAL LABORATORY - Login</title>
+        <title>PRIME MEDICAL LABORATORY - Login</title>
         <style>
             body {{ font-family: Arial, sans-serif; background: #f4f7fb; display: flex; justify-content: center; align-items: center; height: 100vh; margin: 0; }}
             .login-card {{ background: white; padding: 30px; border-radius: 10px; box-shadow: 0 4px 12px rgba(0,0,0,0.1); width: 400px; border-top: 5px solid #0f4c81; }}
@@ -625,8 +625,8 @@ def login_page(error: str = ""):
     </head>
     <body>
         <div class="login-card">
-            <img src="/static/logo.png" alt="Medistar Medical Laboratory Logo" class="login-logo">
-            <h2>MEDISTAR MEDICAL LABORATORY</h2>
+            <img src="/static/logo.png" alt="Prime Medical Laboratory Logo" class="login-logo">
+            <h2>PRIME MEDICAL LABORATORY</h2>
             <p class="sub">Sign in to your account</p>
             {error_html}
             <form method="POST" action="/login">
@@ -1616,7 +1616,7 @@ def dashboard():
         <!-- Modern Header -->
         <div class="header">
             <div>
-                <h2><i class="fa-solid fa-flask-vial"></i> MEDISTAR MEDICAL LABORATORY</h2>
+                <h2><i class="fa-solid fa-flask-vial"></i> PRIME MEDICAL LABORATORY</h2>
                 <p>Patient & Laboratory Report Management System</p>
             </div>
             <div class="header-right">
@@ -2176,7 +2176,7 @@ def reports_page(request: Request, start_date: str = "", end_date: str = "", rep
     <body>
         <div class="header no-print">
             <div>
-                <h2>MEDISTAR MEDICAL LABORATORY - REPORTS</h2>
+                <h2>PRIME MEDICAL LABORATORY - REPORTS</h2>
             </div>
             <div>
                 <a href="/dashboard" class="btn-secondary" style="padding: 6px 14px; font-size: 13px;">← Back to Dashboard</a>
@@ -2216,7 +2216,7 @@ def reports_page(request: Request, start_date: str = "", end_date: str = "", rep
                         <p style="margin: 4px 0 0 0; font-size: 12px; color: var(--text-muted);">Date Range: {start_date if start_date else 'All Time'} to {end_date if end_date else 'Present'}</p>
                     </div>
                     <div>
-                        <span style="font-size: 12px; font-weight: bold; color: var(--text-muted);">MEDISTAR MEDICAL LABORATORY</span>
+                        <span style="font-size: 12px; font-weight: bold; color: var(--text-muted);">PRIME MEDICAL LABORATORY</span>
                     </div>
                 </div>
 
@@ -6047,7 +6047,7 @@ def report_download(patient_id: int, test_id: int, request: Request):
     except Exception as exc:
         return HTMLResponse(content=f"<h3>Unable to generate PDF: {html.escape(str(exc))}</h3>", status_code=500)
 
-    safe_name = re.sub(r"[^A-Za-z0-9_-]+", "_", f"MEDISTAR_{patient_id}_{test_id}").strip("_") or "MEDISTAR_REPORT"
+    safe_name = re.sub(r"[^A-Za-z0-9_-]+", "_", f"PRIME_{patient_id}_{test_id}").strip("_") or "PRIME_REPORT"
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
@@ -6493,8 +6493,8 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
 
     # Base URL for static images (Fixes 404 Not Found error for letterhead & signature)
     base_url_str = str(request.base_url).rstrip("/")
-    letterhead_img_url = f"{base_url_str}/static/letterhead.png"
-    signature_img_url = f"{base_url_str}/static/mlt_signature.png"
+    letterhead_img_url = f"{base_url_str}/letterhead.png"
+    signature_img_url = f"{base_url_str}/mlt_signature.png"
 
     # 1. Fetch Patient Details
     cursor.execute("SELECT * FROM patients WHERE id = ?", (patient_id,))
@@ -6925,7 +6925,7 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
     <!DOCTYPE html>
     <html>
     <head>
-        <title>MEDISTAR MEDICAL LABORATORY - Lab Report - {patient_name}</title>
+        <title>PRIME MEDICAL LABORATORY - Lab Report - {patient_name}</title>
         <style>
             /* Print Layout Settings, admin-configurable at /print-settings.
                Every dynamic value in this stylesheet reads from these
@@ -7219,9 +7219,9 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
                     </div>
                     <div class="sig-wrapper-new">
                         <img src="{signature_img_url}" alt="MLT Signature" class="sig-img-new" onerror="this.style.display='none';">
-                        <b class="mlt-name">S.P.Jananga</b>
+                        <b class="mlt-name">W.C.M.A.Fernanado</b>
                         <span class="mlt-details" style="color: #222;">Medical Laboratory Technologist (MLT)</span>
-                        <span class="mlt-details" style="color: #444;">SLMC No 2867</span>
+                        <span class="mlt-details" style="color: #444;">SLMC No 2866</span>
                         <div class="printed-on-line">Printed on: {printed_on}</div>
                     </div>
                 </div>
