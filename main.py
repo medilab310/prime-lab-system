@@ -361,6 +361,11 @@ def serve_signature_png():
     return _root_image_response("signature.png")
 
 
+@app.get("/bg-lab.png")
+def serve_bg_lab_png():
+    return _root_image_response("bg-lab.png")
+
+
 # Guarded: Vercel's deployment root is read-only, so os.makedirs() can
 # raise there. We swallow that, and only mount /static if a directory
 # actually ends up existing (e.g. bundled in the repo already) - this
