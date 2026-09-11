@@ -699,7 +699,7 @@ def login_page(error: str = ""):
     </head>
     <body>
         <div class="login-card">
-            <img src="/static/logo.png" alt="Prime Medical Laboratory Logo" class="login-logo">
+            <img src="/logo.png" alt="Prime Medical Laboratory Logo" class="login-logo">
             <h2>PRIME MEDICAL LABORATORY</h2>
             <p class="sub">Sign in to your account</p>
             {error_html}
