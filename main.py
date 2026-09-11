@@ -707,7 +707,7 @@ def login_page(error: str = ""):
                    url() below for your own asset at any time (e.g. a
                    licensed Unsplash photo URL) - everything else in this
                    rule stays the same. */
-                background-image: linear-gradient(135deg, rgba(14, 53, 90, 0.85), rgba(10, 30, 55, 0.90)), url('/static/bg-lab.jpg');
+                background-image: linear-gradient(135deg, rgba(14, 53, 90, 0.85), rgba(10, 30, 55, 0.90)), url('/bg-lab.png');
                 background-size: cover; 
                 background-position: center; 
                 background-repeat: no-repeat; 
