@@ -434,6 +434,11 @@ DEFAULT_PRINT_SETTINGS = {
     "fia_margin_left_px": 0,
     "fia_margin_right_px": 0,
     "category_note_font_size": 10,
+    "sig_margin_top_px": 0,
+    "sig_margin_bottom_px": -30,
+    "sig_margin_left_px": 0,
+    "sig_margin_right_px": 0,
+    "sig_img_height_px": 60,
 }
 
 
@@ -455,7 +460,8 @@ def get_print_settings() -> dict:
                    mlt_signature_font_size_px, mlt_details_font_size_px,
                    show_printed_on,
                    fia_margin_top_px, fia_margin_bottom_px, fia_margin_left_px, fia_margin_right_px,
-                   category_note_font_size
+                   category_note_font_size,
+                   sig_margin_top_px, sig_margin_bottom_px, sig_margin_left_px, sig_margin_right_px, sig_img_height_px
             FROM system_print_settings WHERE id = 1
         """)
         row = cursor.fetchone()
@@ -1356,6 +1362,31 @@ def init_db():
         pass
     try:
         cursor.execute("ALTER TABLE system_print_settings ADD COLUMN category_note_font_size INTEGER DEFAULT 10")
+        conn.commit()
+    except sqlite3.OperationalError:
+        pass
+    try:
+        cursor.execute("ALTER TABLE system_print_settings ADD COLUMN sig_margin_top_px INTEGER DEFAULT 0")
+        conn.commit()
+    except sqlite3.OperationalError:
+        pass
+    try:
+        cursor.execute("ALTER TABLE system_print_settings ADD COLUMN sig_margin_bottom_px INTEGER DEFAULT -30")
+        conn.commit()
+    except sqlite3.OperationalError:
+        pass
+    try:
+        cursor.execute("ALTER TABLE system_print_settings ADD COLUMN sig_margin_left_px INTEGER DEFAULT 0")
+        conn.commit()
+    except sqlite3.OperationalError:
+        pass
+    try:
+        cursor.execute("ALTER TABLE system_print_settings ADD COLUMN sig_margin_right_px INTEGER DEFAULT 0")
+        conn.commit()
+    except sqlite3.OperationalError:
+        pass
+    try:
+        cursor.execute("ALTER TABLE system_print_settings ADD COLUMN sig_img_height_px INTEGER DEFAULT 60")
         conn.commit()
     except sqlite3.OperationalError:
         pass
@@ -6931,6 +6962,45 @@ def print_settings_page(request: Request, saved: int = 0):
                     </div>
 
                     <h3 style="color:#0f4c81; font-size:15px; margin:26px 0 4px 0; border-top:1px solid #e2e8f0; padding-top:18px;">
+                        ✍️ MLT Signature Fine-Tuning
+                    </h3>
+                    <p style="color:#64748b; font-size:12px; margin-top:-2px;">
+                        Fine-tune the signature image's position and size on the report - no CSS editing needed. Negative values are allowed (e.g. -50 to +50).
+                    </p>
+                    <div class="field-row">
+                        <div class="field">
+                            <label>Signature Margin Top (px)</label>
+                            <input type="number" name="sig_margin_top_px" min="-50" max="50" step="1" value="{s['sig_margin_top_px']}">
+                            <span class="hint">Positive = nudge down, negative = nudge up.</span>
+                        </div>
+                        <div class="field">
+                            <label>Signature Margin Bottom (px)</label>
+                            <input type="number" name="sig_margin_bottom_px" min="-50" max="50" step="1" value="{s['sig_margin_bottom_px']}">
+                            <span class="hint">Use negative values like -30px to reduce the gap between the signature image and the name/details text below it.</span>
+                        </div>
+                    </div>
+                    <div class="field-row">
+                        <div class="field">
+                            <label>Signature Margin Left (px)</label>
+                            <input type="number" name="sig_margin_left_px" min="-50" max="50" step="1" value="{s['sig_margin_left_px']}">
+                            <span class="hint">Positive = nudge right, negative = nudge left.</span>
+                        </div>
+                        <div class="field">
+                            <label>Signature Margin Right (px)</label>
+                            <input type="number" name="sig_margin_right_px" min="-50" max="50" step="1" value="{s['sig_margin_right_px']}">
+                            <span class="hint">Extra space reserved to the right of the signature image.</span>
+                        </div>
+                    </div>
+                    <div class="field-row">
+                        <div class="field">
+                            <label>Signature Height (px)</label>
+                            <input type="number" name="sig_img_height_px" min="20" max="200" step="1" value="{s['sig_img_height_px']}">
+                            <span class="hint">Scales the signature image's rendered height (width adjusts proportionally via object-fit: contain).</span>
+                        </div>
+                        <div class="field"></div>
+                    </div>
+
+                    <h3 style="color:#0f4c81; font-size:15px; margin:26px 0 4px 0; border-top:1px solid #e2e8f0; padding-top:18px;">
                         <i class="fa-solid fa-arrows-up-down-left-right"></i> FIA Graph Box Position
                     </h3>
                     <p style="color:#64748b; font-size:12px; margin-top:-2px;">
@@ -6999,6 +7069,11 @@ async def print_settings_save(request: Request):
     fia_margin_left_px = int(_clamp(form_data.get("fia_margin_left_px"), -100, 100, DEFAULT_PRINT_SETTINGS["fia_margin_left_px"]))
     fia_margin_right_px = int(_clamp(form_data.get("fia_margin_right_px"), -50, 100, DEFAULT_PRINT_SETTINGS["fia_margin_right_px"]))
     category_note_font_size = int(_clamp(form_data.get("category_note_font_size"), 6, 20, DEFAULT_PRINT_SETTINGS["category_note_font_size"]))
+    sig_margin_top_px = int(_clamp(form_data.get("sig_margin_top_px"), -50, 50, DEFAULT_PRINT_SETTINGS["sig_margin_top_px"]))
+    sig_margin_bottom_px = int(_clamp(form_data.get("sig_margin_bottom_px"), -50, 50, DEFAULT_PRINT_SETTINGS["sig_margin_bottom_px"]))
+    sig_margin_left_px = int(_clamp(form_data.get("sig_margin_left_px"), -50, 50, DEFAULT_PRINT_SETTINGS["sig_margin_left_px"]))
+    sig_margin_right_px = int(_clamp(form_data.get("sig_margin_right_px"), -50, 50, DEFAULT_PRINT_SETTINGS["sig_margin_right_px"]))
+    sig_img_height_px = int(_clamp(form_data.get("sig_img_height_px"), 20, 200, DEFAULT_PRINT_SETTINGS["sig_img_height_px"]))
 
     conn = get_db_connection()
     cursor = conn.cursor()
@@ -7010,6 +7085,7 @@ async def print_settings_save(request: Request):
             mlt_signature_font_size_px = ?, mlt_details_font_size_px = ?,
             fia_margin_top_px = ?, fia_margin_bottom_px = ?, fia_margin_left_px = ?, fia_margin_right_px = ?,
             category_note_font_size = ?,
+            sig_margin_top_px = ?, sig_margin_bottom_px = ?, sig_margin_left_px = ?, sig_margin_right_px = ?, sig_img_height_px = ?,
             updated_at = ?
         WHERE id = 1
     """, (row_padding_px, base_font_size_px, header_font_size_px, line_height,
@@ -7018,6 +7094,7 @@ async def print_settings_save(request: Request):
           mlt_signature_font_size_px, mlt_details_font_size_px,
           fia_margin_top_px, fia_margin_bottom_px, fia_margin_left_px, fia_margin_right_px,
           category_note_font_size,
+          sig_margin_top_px, sig_margin_bottom_px, sig_margin_left_px, sig_margin_right_px, sig_img_height_px,
           now_colombo().isoformat(timespec="seconds")))
     conn.commit()
     conn.close()
@@ -7042,6 +7119,7 @@ def print_settings_reset(request: Request):
             mlt_signature_font_size_px = ?, mlt_details_font_size_px = ?,
             fia_margin_top_px = ?, fia_margin_bottom_px = ?, fia_margin_left_px = ?, fia_margin_right_px = ?,
             category_note_font_size = ?,
+            sig_margin_top_px = ?, sig_margin_bottom_px = ?, sig_margin_left_px = ?, sig_margin_right_px = ?, sig_img_height_px = ?,
             updated_at = ?
         WHERE id = 1
     """, (d["row_padding_px"], d["base_font_size_px"], d["header_font_size_px"],
@@ -7050,6 +7128,7 @@ def print_settings_reset(request: Request):
           d["mlt_signature_font_size_px"], d["mlt_details_font_size_px"],
           d["fia_margin_top_px"], d["fia_margin_bottom_px"], d["fia_margin_left_px"], d["fia_margin_right_px"],
           d["category_note_font_size"],
+          d["sig_margin_top_px"], d["sig_margin_bottom_px"], d["sig_margin_left_px"], d["sig_margin_right_px"], d["sig_img_height_px"],
           now_colombo().isoformat(timespec="seconds")))
     conn.commit()
     conn.close()
@@ -7073,6 +7152,21 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
     print_settings = get_print_settings()
     if letterhead is None:
         letterhead = print_settings["default_letterhead"]
+
+    # Computed once here as plain, literal inline pixel values (no
+    # calc(), no CSS var()) - written directly onto the signature <img>
+    # tag itself further down. See the comment on .sig-img-new in the
+    # <style> block for why this pattern (not a CSS class/variable) is
+    # what's needed for it to actually apply in printed/PDF output via
+    # WeasyPrint, not just in a live browser tab.
+    sig_img_inline_style = (
+        f"margin-top: {print_settings['sig_margin_top_px']}px !important; "
+        f"margin-bottom: {print_settings['sig_margin_bottom_px']}px !important; "
+        f"margin-left: {print_settings['sig_margin_left_px']}px !important; "
+        f"margin-right: {print_settings['sig_margin_right_px']}px !important; "
+        f"height: {print_settings['sig_img_height_px']}px !important; "
+        f"position: relative;"
+    )
 
     conn = get_db_connection()
     cursor = conn.cursor()
@@ -7832,24 +7926,33 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
                 align-items: center;
                 line-height: 1.15; 
             }}
+            /* Structural/base styling only. Position (top/bottom/left/
+               right margins) and height are NOT set here - they're
+               admin-configurable via /print-settings and injected as
+               literal inline pixel values directly on the <img> tag
+               itself (see fia_graph_wrap_style-style handling in the
+               Python code above). This mirrors the fix already applied
+               to the FIA graph box: calc()/CSS-variable-driven margins
+               were found to be unreliable specifically in WeasyPrint
+               (the PDF/print engine), even though they resolved fine in
+               a normal browser tab - literal Python-computed inline
+               values with !important are what actually work identically
+               across browser screen, browser print, and WeasyPrint.
+               width:auto + max-width lets the image scale proportionally
+               when only its height is adjusted, instead of stretching. */
             .sig-img-new {{ 
-                width: 420px; 
-                height: 135px; 
+                width: auto;
+                max-width: 420px;
                 object-fit: contain; 
                 display: block; 
-                margin-top: -45px; 
-                /* NOTE: this replaces a previous -32px (negative) margin
-                   that was compensating for transparent padding baked
-                   into the signature.png file itself - the actual ink
-                   strokes don't fill this 420x135 bounding box edge to
-                   edge, so some of that "gap" lives inside the image's
-                   own pixels and can't be closed by margin alone. If
-                   there's still visible whitespace above the name after
-                   this change, the fix is either cropping the PNG
-                   tighter to the signature strokes, or reintroducing a
-                   negative margin-bottom here. */
-                margin-bottom: 2px !important; 
-                margin-left: 10px; 
+            }}
+            @media print {{
+                /* Deliberately empty / no .sig-img-new rule here - the
+                   inline style (with !important) already applies in
+                   print output, and this comment exists so a future
+                   edit doesn't accidentally reintroduce a hardcoded
+                   override that would silently win over the dynamic
+                   settings again. */
             }}
             /* MLT Signature: the technologist's typed name under the
                signature image. Independently adjustable at
@@ -8004,7 +8107,7 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
                         <img src="{qr_url}" alt="QR Code">
                     </div>
                     <div class="sig-wrapper-new">
-                        <img src="{signature_img_url}" alt="MLT Signature" class="sig-img-new" onerror="this.style.display='none';">
+                        <img src="{signature_img_url}" alt="MLT Signature" class="sig-img-new" style="{sig_img_inline_style}" onerror="this.style.display='none';">
                         <b class="mlt-name">W.C.M.A.Fernando</b>
                         <span class="mlt-details" style="color: #222;">Medical Laboratory Technologist (MLT)</span>
                         <span class="mlt-details" style="color: #444;">SLMC No 2866</span>
