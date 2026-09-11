@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 from urllib.parse import quote
 from typing import Optional
 from fastapi import FastAPI, Form, Request, Query, Response
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.responses import Response as StarletteResponse
 from contextlib import asynccontextmanager
@@ -331,6 +331,36 @@ app = FastAPI(lifespan=lifespan)
 
 # Static files folder configuration
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+# -------------------------------------------------------------
+# Root-level image assets. letterhead.png, logo.png, and signature.png
+# live directly alongside main.py (not inside /static), so they need
+# their own explicit routes rather than relying on the StaticFiles
+# mount below. FileResponse 404s cleanly if a file is ever missing,
+# instead of crashing the app - same defensive pattern used elsewhere
+# in this file for optional assets.
+def _root_image_response(filename: str):
+    path = os.path.join(BASE_DIR, filename)
+    if not os.path.isfile(path):
+        return HTMLResponse(f"<h3>{filename} not found on server.</h3>", status_code=404)
+    return FileResponse(path)
+
+
+@app.get("/letterhead.png")
+def serve_letterhead_png():
+    return _root_image_response("letterhead.png")
+
+
+@app.get("/logo.png")
+def serve_logo_png():
+    return _root_image_response("logo.png")
+
+
+@app.get("/signature.png")
+def serve_signature_png():
+    return _root_image_response("signature.png")
+
+
 # Guarded: Vercel's deployment root is read-only, so os.makedirs() can
 # raise there. We swallow that, and only mount /static if a directory
 # actually ends up existing (e.g. bundled in the repo already) - this
@@ -7808,7 +7838,17 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
                 object-fit: contain; 
                 display: block; 
                 margin-top: -45px; 
-                margin-bottom: -32px; 
+                /* NOTE: this replaces a previous -32px (negative) margin
+                   that was compensating for transparent padding baked
+                   into the signature.png file itself - the actual ink
+                   strokes don't fill this 420x135 bounding box edge to
+                   edge, so some of that "gap" lives inside the image's
+                   own pixels and can't be closed by margin alone. If
+                   there's still visible whitespace above the name after
+                   this change, the fix is either cropping the PNG
+                   tighter to the signature strokes, or reintroducing a
+                   negative margin-bottom here. */
+                margin-bottom: 2px !important; 
                 margin-left: 10px; 
             }}
             /* MLT Signature: the technologist's typed name under the
@@ -7817,7 +7857,9 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
                touching the "MLT Details" lines below it. */
             .mlt-name {{
                 font-size: var(--dynamic-mlt-signature-font) !important;
+                margin-top: 0px !important;
                 margin-bottom: 1px;
+                line-height: 1.15;
                 display: block;
             }}
             /* MLT Details: designation ("Medical Laboratory Technologist
@@ -7825,6 +7867,8 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
                adjustable at /print-settings, separate from the name. */
             .mlt-details {{
                 font-size: var(--dynamic-mlt-details-font) !important;
+                margin-top: 0px !important;
+                line-height: 1.15;
                 display: block;
             }}
 
