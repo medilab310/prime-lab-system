@@ -325,7 +325,6 @@ def _reset_db_connection():
 async def lifespan(app: FastAPI):
     init_db()
     seed_standard_tests_and_parameters()
-    seed_lab1_tests()
     yield
 
 app = FastAPI(lifespan=lifespan)
@@ -346,46 +345,6 @@ if not os.path.isdir(STATIC_DIR):
 
 if os.path.isdir(STATIC_DIR):
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
-
-# -------------------------------------------------------------
-# Root-level branding assets (logo.png, letterhead.png, signature.png).
-#
-# These files live directly in the project root (BASE_DIR), not inside
-# static/, so the /static mount above never serves them. Every part of
-# the app that references them uses an absolute root path like
-# "/logo.png" or "{base_url}/letterhead.png" - these routes make those
-# URLs actually resolve instead of 404ing.
-# -------------------------------------------------------------
-from fastapi.responses import FileResponse
-
-_ROOT_ASSET_MEDIA_TYPES = {
-    "logo.png": "image/png",
-    "letterhead.png": "image/png",
-    "signature.png": "image/png",
-}
-
-def _root_asset_response(filename: str):
-    file_path = os.path.join(BASE_DIR, filename)
-    if os.path.isfile(file_path):
-        return FileResponse(file_path, media_type=_ROOT_ASSET_MEDIA_TYPES.get(filename, "image/png"))
-    # Fall back to the static/ folder in case it was placed there instead,
-    # so this never breaks an existing working setup either way.
-    fallback_path = os.path.join(STATIC_DIR, filename)
-    if os.path.isfile(fallback_path):
-        return FileResponse(fallback_path, media_type=_ROOT_ASSET_MEDIA_TYPES.get(filename, "image/png"))
-    return HTMLResponse(content=f"{filename} not found", status_code=404)
-
-@app.get("/logo.png")
-def root_logo_png():
-    return _root_asset_response("logo.png")
-
-@app.get("/letterhead.png")
-def root_letterhead_png():
-    return _root_asset_response("letterhead.png")
-
-@app.get("/signature.png")
-def root_signature_png():
-    return _root_asset_response("signature.png")
 
 # -------------------------------------------------------------
 # -------------------------------------------------------------
@@ -439,6 +398,12 @@ DEFAULT_PRINT_SETTINGS = {
     "patient_box_padding_px": 4,
     "mlt_signature_font_size_px": 9,
     "mlt_details_font_size_px": 8,
+    "show_printed_on": 1,
+    "fia_margin_top_px": 0,
+    "fia_margin_bottom_px": 0,
+    "fia_margin_left_px": 0,
+    "fia_margin_right_px": 0,
+    "category_note_font_size": 10,
 }
 
 
@@ -457,7 +422,10 @@ def get_print_settings() -> dict:
             SELECT row_padding_px, base_font_size_px, header_font_size_px,
                    line_height, footer_gap_px, page_side_margin_mm, default_letterhead,
                    patient_box_font_size_px, patient_box_padding_px,
-                   mlt_signature_font_size_px, mlt_details_font_size_px
+                   mlt_signature_font_size_px, mlt_details_font_size_px,
+                   show_printed_on,
+                   fia_margin_top_px, fia_margin_bottom_px, fia_margin_left_px, fia_margin_right_px,
+                   category_note_font_size
             FROM system_print_settings WHERE id = 1
         """)
         row = cursor.fetchone()
@@ -544,6 +512,43 @@ def render_locked_page(feature_label: str) -> HTMLResponse:
             <p>You don't have permission to access <strong>{html.escape(feature_label)}</strong>.
             Contact your Owner/Admin if you believe this is a mistake.</p>
             <a href="/dashboard" class="back-btn"><i class="fa-solid fa-arrow-left"></i> Back to Dashboard</a>
+        </div>
+    </body>
+    </html>
+    """, status_code=403)
+
+
+def render_cancelled_bill_page(ref_display: str = "") -> HTMLResponse:
+    """Shown IN PLACE OF the page content whenever a cancelled bill's
+    result-entry/report/print URL is opened directly. Cancelled bills
+    must never be usable for entering results or generating a report,
+    even if someone still has the old link/URL."""
+    ref_html = f"<p style='color:#94a3b8; font-size:13px; margin-top:-8px; margin-bottom:22px;'>{html.escape(ref_display)}</p>" if ref_display else ""
+    return HTMLResponse(f"""
+    <!DOCTYPE html>
+    <html lang="en">
+    <head>
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <title>Bill Cancelled</title>
+        <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+        <style>
+            * {{ box-sizing: border-box; margin: 0; padding: 0; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }}
+            body {{ background: #f4f7fe; min-height: 100vh; display: flex; align-items: center; justify-content: center; color: #1b2559; }}
+            .locked-card {{ background: #ffffff; border: 1px solid #e2e8f0; border-radius: 16px; box-shadow: 0px 8px 24px rgba(0,0,0,0.06); padding: 48px 40px; text-align: center; max-width: 440px; }}
+            .locked-card i {{ font-size: 42px; color: #b91c1c; margin-bottom: 18px; }}
+            .locked-card h2 {{ font-size: 20px; margin-bottom: 10px; }}
+            .locked-card p.msg {{ color: #707eae; font-size: 14px; margin-bottom: 22px; }}
+            .back-btn {{ display: inline-block; background: #0d47a1; color: #fff; text-decoration: none; padding: 10px 22px; border-radius: 8px; font-weight: 700; font-size: 14px; }}
+        </style>
+    </head>
+    <body>
+        <div class="locked-card">
+            <i class="fa-solid fa-ban"></i>
+            <h2>This Bill Has Been Cancelled</h2>
+            {ref_html}
+            <p class="msg">This bill was cancelled and is excluded from active reports. It can't be used to enter results or generate a report. It's still viewable under Sales Analytics &rarr; Cancelled Invoices for audit purposes.</p>
+            <a href="/patients-dashboard" class="back-btn"><i class="fa-solid fa-arrow-left"></i> Back to Dashboard</a>
         </div>
     </body>
     </html>
@@ -650,24 +655,52 @@ def login_page(error: str = ""):
     <!DOCTYPE html>
     <html lang="en">
     <head>
-        <title>PRIME MEDICAL LABORATORY - Login</title>
+        <title>MEDISTAR MEDICAL LABORATORY - Login</title>
         <style>
-            body {{ font-family: Arial, sans-serif; background: #f4f7fb; display: flex; justify-content: center; align-items: center; height: 100vh; margin: 0; }}
-            .login-card {{ background: white; padding: 30px; border-radius: 10px; box-shadow: 0 4px 12px rgba(0,0,0,0.1); width: 400px; border-top: 5px solid #0f4c81; }}
+            body {{ 
+                font-family: Arial, sans-serif; 
+                margin: 0; 
+                min-height: 100vh; 
+                display: flex; 
+                justify-content: center; 
+                align-items: center; 
+                /* Full-screen medical background photo with a dark-blue
+                   gradient overlay layered on top of it (not a separate
+                   div - the gradient is just the first background-image
+                   layer, painted over the photo beneath it). Swap the
+                   url() below for your own asset at any time (e.g. a
+                   licensed Unsplash photo URL) - everything else in this
+                   rule stays the same. */
+                background-image: linear-gradient(135deg, rgba(14, 53, 90, 0.85), rgba(10, 30, 55, 0.90)), url('/static/bg-lab.jpg');
+                background-size: cover; 
+                background-position: center; 
+                background-repeat: no-repeat; 
+                background-attachment: fixed; 
+                background-color: #0a1e37; /* fallback tone if the image is missing/still loading */
+            }}
+            .login-card {{ 
+                background: white; 
+                padding: 30px; 
+                border-radius: 12px; 
+                box-shadow: 0 15px 35px rgba(0,0,0,0.25); 
+                width: 400px; 
+                border-top: 5px solid #0f4c81; 
+            }}
             .login-logo {{ display: block; width: 180px; height: 180px; object-fit: contain; margin: 0 auto 12px auto; }}
             h2 {{ color: #0f4c81; text-align: center; margin-bottom: 5px; font-size: 20px; }}
             p.sub {{ text-align: center; color: #64748b; font-size: 12px; margin-bottom: 20px; }}
             .form-group {{ margin-bottom: 15px; display: flex; flex-direction: column; gap: 5px; }}
             label {{ font-size: 12px; font-weight: bold; color: #64748b; }}
-            input {{ padding: 10px; border: 1px solid #cbd5e1; border-radius: 5px; outline: none; font-size: 14px; }}
+            input {{ padding: 10px; border: 1px solid #cbd5e1; border-radius: 5px; outline: none; font-size: 14px; background: #fff; color: #0f172a; }}
+            input:focus {{ border-color: #0f4c81; box-shadow: 0 0 0 3px rgba(15, 76, 129, 0.12); }}
             .btn-login {{ background: #0f4c81; color: white; border: none; padding: 10px; border-radius: 5px; font-weight: bold; cursor: pointer; width: 100%; margin-top: 10px; font-size: 14px; }}
             .btn-login:hover {{ background: #0c3d6d; }}
         </style>
     </head>
     <body>
         <div class="login-card">
-            <img src="/logo.png" alt="Prime Medical Laboratory Logo" class="login-logo">
-            <h2>PRIME MEDICAL LABORATORY</h2>
+            <img src="/static/logo.png" alt="Medistar Medical Laboratory Logo" class="login-logo">
+            <h2>MEDISTAR MEDICAL LABORATORY</h2>
             <p class="sub">Sign in to your account</p>
             {error_html}
             <form method="POST" action="/login">
@@ -1103,7 +1136,8 @@ def init_db():
             test_name TEXT UNIQUE NOT NULL,
             price REAL DEFAULT 0.0,
             department TEXT,
-            specimen TEXT
+            specimen TEXT,
+            show_fia_graph INTEGER DEFAULT 0
         )
     """)
 
@@ -1224,6 +1258,11 @@ def init_db():
             footer_gap_px INTEGER DEFAULT 18,
             page_side_margin_mm INTEGER DEFAULT 15,
             default_letterhead INTEGER DEFAULT 0,
+            show_printed_on INTEGER DEFAULT 1,
+            fia_margin_top_px INTEGER DEFAULT 0,
+            fia_margin_bottom_px INTEGER DEFAULT 0,
+            fia_margin_left_px INTEGER DEFAULT 0,
+            fia_margin_right_px INTEGER DEFAULT 0,
             updated_at TEXT
         )
     """)
@@ -1257,11 +1296,50 @@ def init_db():
         conn.commit()
     except sqlite3.OperationalError:
         pass
+    try:
+        cursor.execute("ALTER TABLE system_print_settings ADD COLUMN show_printed_on INTEGER DEFAULT 1")
+        conn.commit()
+    except sqlite3.OperationalError:
+        pass
+
+    # FIA Graph Box position fine-tuning (admin-adjustable nudges, all
+    # default to 0 = no change from the existing hardcoded layout).
+    try:
+        cursor.execute("ALTER TABLE system_print_settings ADD COLUMN fia_margin_top_px INTEGER DEFAULT 0")
+        conn.commit()
+    except sqlite3.OperationalError:
+        pass
+    try:
+        cursor.execute("ALTER TABLE system_print_settings ADD COLUMN fia_margin_bottom_px INTEGER DEFAULT 0")
+        conn.commit()
+    except sqlite3.OperationalError:
+        pass
+    try:
+        cursor.execute("ALTER TABLE system_print_settings ADD COLUMN fia_margin_left_px INTEGER DEFAULT 0")
+        conn.commit()
+    except sqlite3.OperationalError:
+        pass
+    try:
+        cursor.execute("ALTER TABLE system_print_settings ADD COLUMN fia_margin_right_px INTEGER DEFAULT 0")
+        conn.commit()
+    except sqlite3.OperationalError:
+        pass
+    try:
+        cursor.execute("ALTER TABLE system_print_settings ADD COLUMN category_note_font_size INTEGER DEFAULT 10")
+        conn.commit()
+    except sqlite3.OperationalError:
+        pass
+
+    try:
+        cursor.execute("ALTER TABLE tests ADD COLUMN show_fia_graph INTEGER DEFAULT 0")
+        conn.commit()
+    except sqlite3.OperationalError:
+        pass
 
     cursor.execute("""
         INSERT OR IGNORE INTO system_print_settings
-            (id, row_padding_px, base_font_size_px, header_font_size_px, line_height, footer_gap_px, page_side_margin_mm, default_letterhead, patient_box_font_size_px, patient_box_padding_px, mlt_signature_font_size_px, mlt_details_font_size_px, updated_at)
-        VALUES (1, 4, 11, 11, 1.25, 18, 15, 0, 11, 4, 9, 8, NULL)
+            (id, row_padding_px, base_font_size_px, header_font_size_px, line_height, footer_gap_px, page_side_margin_mm, default_letterhead, patient_box_font_size_px, patient_box_padding_px, mlt_signature_font_size_px, mlt_details_font_size_px, show_printed_on, updated_at)
+        VALUES (1, 4, 11, 11, 1.25, 18, 15, 0, 11, 4, 9, 8, 1, NULL)
     """)
     conn.commit()
 
@@ -1295,6 +1373,12 @@ def init_db():
     # a manual bill number is entered for a new or edited record.
     if "manual_bill_no" not in patient_columns:
         cursor.execute("ALTER TABLE patients ADD COLUMN manual_bill_no TEXT")
+    # Additive-only migration for bill/invoice cancellation. Existing rows
+    # are untouched and default to 0 (not cancelled) - a patient's whole
+    # visit/bill is the natural "invoice" granularity in this system (one
+    # registration covers all of that patient's assigned tests).
+    if "is_cancelled" not in patient_columns:
+        cursor.execute("ALTER TABLE patients ADD COLUMN is_cancelled INTEGER DEFAULT 0")
 
     cursor.execute("PRAGMA table_info(patient_assigned_tests)")
     assigned_columns = {row[1] for row in cursor.fetchall()}
@@ -1304,6 +1388,16 @@ def init_db():
         cursor.execute("ALTER TABLE patient_assigned_tests ADD COLUMN verified_at TEXT")
     if "saved_at" not in assigned_columns:
         cursor.execute("ALTER TABLE patient_assigned_tests ADD COLUMN saved_at TEXT")
+
+    # Additive-only migration for the Sales & Financial Analytics module's
+    # doctor commission breakdown. Existing doctors get a 0% rate (i.e.
+    # no behavior change to any existing report) until someone sets a
+    # real rate; nothing about the doctors table's existing columns or
+    # rows is touched.
+    cursor.execute("PRAGMA table_info(doctors)")
+    doctor_columns = {row[1] for row in cursor.fetchall()}
+    if "commission_rate" not in doctor_columns:
+        cursor.execute("ALTER TABLE doctors ADD COLUMN commission_rate REAL DEFAULT 0")
 
     # Default admin user (username: admin, password: 1234)
     cursor.execute("INSERT OR IGNORE INTO users (username, password) VALUES ('admin', '1234')")
@@ -1396,7 +1490,7 @@ def dashboard():
     cursor.execute("SELECT COUNT(*) FROM tests")
     total_tests = cursor.fetchone()[0]
     
-    cursor.execute("SELECT id, title, name, phone, doctor FROM patients ORDER BY id DESC LIMIT 5")
+    cursor.execute("SELECT id, title, name, phone, doctor FROM patients WHERE (is_cancelled IS NULL OR is_cancelled = 0) ORDER BY id DESC LIMIT 5")
     recent_patients = cursor.fetchall()
     
     conn.close()
@@ -1408,11 +1502,11 @@ def dashboard():
             p_phone = phone if phone else 'N/A'
             recent_rows += f"""
             <tr>
-                <td style="padding: 10px 12px; font-weight: 700;">#{p_id}</td>
-                <td style="padding: 10px 12px; font-weight: 600;">{title} {name}</td>
-                <td style="padding: 10px 12px; opacity: 0.8;">{p_phone}</td>
-                <td style="padding: 10px 12px;">{doctor}</td>
-                <td style="padding: 10px 12px; text-align: center;">
+                <td style="padding: 5px 8px; font-weight: 700;">#{p_id}</td>
+                <td style="padding: 5px 8px; font-weight: 600;">{title} {name}</td>
+                <td style="padding: 5px 8px; opacity: 0.8;">{p_phone}</td>
+                <td style="padding: 5px 8px;">{doctor}</td>
+                <td style="padding: 5px 8px; text-align: center;">
                     <a href="/patient-results/{p_id}" class="view-btn"><i class="fa-solid fa-eye"></i> View</a>
                 </td>
             </tr>
@@ -1626,10 +1720,10 @@ def dashboard():
                 background: var(--table-header);
                 color: white;
                 text-align: left;
-                padding: 10px 12px;
+                padding: 5px 8px;
                 font-weight: 600;
             }}
-            .compact-table td {{ padding: 10px 12px; border-bottom: 1px solid var(--border-color); }}
+            .compact-table td {{ padding: 5px 8px; border-bottom: 1px solid var(--border-color); }}
             .compact-table tr:hover {{ background-color: rgba(0,0,0,0.02); }}
 
             .view-btn {{
@@ -1657,7 +1751,7 @@ def dashboard():
         <!-- Modern Header -->
         <div class="header">
             <div>
-                <h2><i class="fa-solid fa-flask-vial"></i> PRIME MEDICAL LABORATORY</h2>
+                <h2><i class="fa-solid fa-flask-vial"></i> MEDISTAR MEDICAL LABORATORY</h2>
                 <p>Patient & Laboratory Report Management System</p>
             </div>
             <div class="header-right">
@@ -2095,11 +2189,14 @@ def reports_page(request: Request, start_date: str = "", end_date: str = "", rep
     table_rows = ""
     report_title = ""
 
-    date_filter_sql = "1=1"
+    date_filter_sql = "(is_cancelled IS NULL OR is_cancelled = 0)"
     params = []
     
     if start_date and end_date:
-        date_filter_sql = "date(created_at) BETWEEN ? AND ?"
+        # Keep the cancellation exclusion even when a date range is applied -
+        # previously this replaced the filter entirely, letting cancelled
+        # bills leak back into date-filtered revenue/patient counts.
+        date_filter_sql = "date(created_at) BETWEEN ? AND ? AND (is_cancelled IS NULL OR is_cancelled = 0)"
         params = [start_date, end_date]
 
     try:
@@ -2217,9 +2314,10 @@ def reports_page(request: Request, start_date: str = "", end_date: str = "", rep
     <body>
         <div class="header no-print">
             <div>
-                <h2>PRIME MEDICAL LABORATORY - REPORTS</h2>
+                <h2>MEDISTAR MEDICAL LABORATORY - REPORTS</h2>
             </div>
             <div>
+                <a href="/reports/sales-analytics" class="btn-secondary" style="padding: 6px 14px; font-size: 13px; background:#27ae60; margin-right:8px;">💰 Sales & Financial Analytics</a>
                 <a href="/dashboard" class="btn-secondary" style="padding: 6px 14px; font-size: 13px;">← Back to Dashboard</a>
             </div>
         </div>
@@ -2257,7 +2355,7 @@ def reports_page(request: Request, start_date: str = "", end_date: str = "", rep
                         <p style="margin: 4px 0 0 0; font-size: 12px; color: var(--text-muted);">Date Range: {start_date if start_date else 'All Time'} to {end_date if end_date else 'Present'}</p>
                     </div>
                     <div>
-                        <span style="font-size: 12px; font-weight: bold; color: var(--text-muted);">PRIME MEDICAL LABORATORY</span>
+                        <span style="font-size: 12px; font-weight: bold; color: var(--text-muted);">MEDISTAR MEDICAL LABORATORY</span>
                     </div>
                 </div>
 
@@ -2328,23 +2426,159 @@ def _ensure_patients_dashboard_schema(conn, cursor):
         return test_code_col
 
 
+def _render_cancel_bills_tab(conn, cursor, search, msg):
+    """Renders the dedicated 'Cancel Bills' tab: a list of ACTIVE
+    (not yet cancelled) bills with a Cancel Bill action per row, plus a
+    search filter by Lab/Invoice No or Patient Name. Cancelled bills are
+    excluded here too - once cancelled they only appear under Sales
+    Analytics -> Cancelled Invoices for audit purposes."""
+    where_sql = "WHERE (p.is_cancelled IS NULL OR p.is_cancelled = 0)"
+    where_params = []
+
+    if search and search.strip():
+        search_term = f"%{search.strip()}%"
+        where_sql += " AND (p.name LIKE ? OR p.manual_bill_no LIKE ? OR CAST(p.id AS TEXT) LIKE ?)"
+        where_params.extend([search_term, search_term, search_term])
+
+    try:
+        cursor.execute(f"""
+            SELECT p.id as patient_id, p.title, p.name, p.created_at, p.manual_bill_no,
+                   COALESCE(d.name, p.doctor, 'Not Specified') as doctor_name,
+                   COALESCE(p.center, p.collecting_center, 'Main Branch') as center_name,
+                   SUM(COALESCE(t.price, 0)) as amount
+            FROM patients p
+            LEFT JOIN patient_assigned_tests pat ON pat.patient_id = p.id
+            LEFT JOIN tests t ON t.id = pat.test_id
+            LEFT JOIN doctors d ON d.code = p.doctor
+            {where_sql}
+            GROUP BY p.id
+            ORDER BY p.id DESC
+            LIMIT 300
+        """, where_params)
+        rows = cursor.fetchall()
+    except Exception:
+        rows = []
+    conn.close()
+
+    rows_html = ""
+    for r in rows:
+        p_id = r["patient_id"]
+        p_name = f"{(r['title'] or '').strip()} {(r['name'] or '').strip()}".strip()
+        ref_no = f"Med-{p_id:04d}"
+        manual_bill_no = str(r["manual_bill_no"] or "").strip()
+        display_ref_no = f"{ref_no} / {manual_bill_no}" if manual_bill_no else ref_no
+        date_str = str(r["created_at"] or "N/A")
+        amount = r["amount"] or 0
+        rows_html += f"""
+        <tr style="border-bottom: 1px solid #eee; background: #fff;" onmouseover="this.style.background='#f9f9f9'" onmouseout="this.style.background='#fff'">
+            <td style="padding: 12px 15px; color: #64748b; font-size: 13px;">{date_str}</td>
+            <td style="padding: 12px 15px; font-weight: bold; color: #0f4c81;">{display_ref_no}</td>
+            <td style="padding: 12px 15px; color: #333; font-weight: 500;">{p_name}</td>
+            <td style="padding: 12px 15px; color: #475569;">{r['doctor_name']}</td>
+            <td style="padding: 12px 15px; color: #475569;">{r['center_name']}</td>
+            <td style="padding: 12px 15px; color: #475569; text-align:right;">{amount:,.2f}</td>
+            <td style="padding: 12px 15px;">
+                <form method="post" action="/invoices/{p_id}/cancel" style="margin:0;"
+                      onsubmit="return confirm('Are you sure you want to cancel Bill {display_ref_no}? This will permanently remove it from active reports.');">
+                    <button type="submit" style="background:#b91c1c; color:#fff; border:none; padding:7px 14px; border-radius:6px; font-size:12.5px; font-weight:700; cursor:pointer;">🚫 Cancel Bill</button>
+                </form>
+            </td>
+        </tr>"""
+
+    if not rows_html:
+        rows_html = """<tr><td colspan="7" style="text-align:center; padding:30px; color:#666; font-size:14px;">No active bills found.</td></tr>"""
+
+    msg_html = ""
+    if msg:
+        msg_html = f"""
+        <div style="background:#dcfce7; border:1px solid #86efac; color:#15803d; padding:12px 18px; border-radius:8px; margin-bottom:16px; font-weight:bold; display:flex; align-items:center; gap:10px;">
+            <i class="fa-solid fa-circle-check"></i> {html.escape(msg)}
+        </div>
+        """
+
+    return HTMLResponse(content=f"""
+    <!DOCTYPE html>
+    <html>
+    <head>
+        <title>Cancel Bills - Patients Dashboard</title>
+        <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+        <style>
+            body {{ font-family: Arial, sans-serif; background: #f4f7fb; padding: 30px; margin: 0; }}
+            .container {{ max-width: 1250px; margin: auto; background: white; padding: 30px; border-radius: 10px; box-shadow: 0 4px 15px rgba(0,0,0,0.1); }}
+            h2 {{ color: #0f4c81; margin-top: 0; font-size: 22px; margin-bottom: 20px; }}
+            .filter-card {{ background: #f8fafc; padding: 16px; border-radius: 8px; border: 1px solid #e2e8f0; margin-bottom: 20px; display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }}
+            .filter-card input {{ padding: 9px 12px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 14px; outline: none; min-width: 280px; }}
+            .btn-search {{ background: #0f4c81; color: white; border: none; padding: 10px 22px; font-size: 14px; border-radius: 6px; cursor: pointer; font-weight: bold; }}
+            .btn-reset {{ background: #e2e8f0; color: #334155; border: none; padding: 10px 15px; font-size: 14px; border-radius: 6px; cursor: pointer; font-weight: bold; text-decoration: none; display: inline-flex; align-items: center; }}
+            table {{ width: 100%; border-collapse: collapse; margin-top: 10px; text-align: left; }}
+            th {{ background: #0f4c81; color: white; padding: 12px 15px; font-size: 13px; font-weight: bold; text-transform: uppercase; }}
+            .back-link {{ display: inline-block; margin-bottom: 15px; color: #0f4c81; text-decoration: none; font-weight: bold; font-size: 13px; }}
+        </style>
+    </head>
+    <body>
+        <div class="container">
+            <a href="/dashboard" class="back-link">&larr; Back to Dashboard</a>
+            <h2>🚫 Cancel Bills</h2>
+
+            <div style="display:flex; gap:8px; margin-bottom:18px;">
+                <a href="/patients-dashboard" style="background:#fff; color:#0f4c81; border:1px solid #0f4c81; padding:8px 16px; border-radius:6px; text-decoration:none; font-weight:bold; font-size:13px;">📋 Active Patients</a>
+                <a href="/patients-dashboard?tab=cancel_bills" style="background:#b91c1c; color:white; padding:8px 16px; border-radius:6px; text-decoration:none; font-weight:bold; font-size:13px;">🚫 Cancel Bills</a>
+            </div>
+
+            {msg_html}
+
+            <form method="get" action="/patients-dashboard" class="filter-card">
+                <input type="hidden" name="tab" value="cancel_bills">
+                <input type="text" name="search" value="{search if search else ''}" placeholder="Search by Lab/Invoice No or Patient Name...">
+                <button type="submit" class="btn-search">🔍 Search</button>
+                <a href="/patients-dashboard?tab=cancel_bills" class="btn-reset">Reset</a>
+            </form>
+
+            <table>
+                <thead>
+                    <tr>
+                        <th>Date / Time</th>
+                        <th>Lab / Invoice No</th>
+                        <th>Patient Name</th>
+                        <th>Doctor</th>
+                        <th>Collecting Center</th>
+                        <th style="text-align:right;">Total Amount (LKR)</th>
+                        <th>Action</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {rows_html}
+                </tbody>
+            </table>
+        </div>
+    </body>
+    </html>""")
+
+
 @app.get("/patients-dashboard", response_class=HTMLResponse)
 def patients_dashboard(
     request: Request,
     search: Optional[str] = Query(None),
     start_date: Optional[str] = Query(None),
     end_date: Optional[str] = Query(None),
-    page: int = Query(1, ge=1)
+    page: int = Query(1, ge=1),
+    cancelled_bill: Optional[str] = Query(None),
+    tab: str = Query("active"),
+    msg: Optional[str] = Query(None),
 ):
     conn = get_db_connection()
     cursor = conn.cursor()
 
     test_code_col = _ensure_patients_dashboard_schema(conn, cursor)
 
+    if tab == "cancel_bills":
+        return _render_cancel_bills_tab(conn, cursor, search, msg)
+
     # Shared WHERE clause, built once and reused for both the COUNT
     # query (for pagination) and the actual page fetch, so the two
     # never drift out of sync with each other.
-    where_sql = "WHERE 1=1"
+    # Cancelled bills must never appear in the active patient list.
+    where_sql = "WHERE (is_cancelled IS NULL OR is_cancelled = 0)"
     where_params = []
 
     if search and search.strip():
@@ -2528,6 +2762,17 @@ def patients_dashboard(
         <div class="container">
             <a href="/dashboard" class="back-link">&larr; Back to Dashboard</a>
             <h2>Patients Result Management Dashboard</h2>
+
+            <div style="display:flex; gap:8px; margin-bottom:18px;">
+                <a href="/patients-dashboard" style="background:#0f4c81; color:white; padding:8px 16px; border-radius:6px; text-decoration:none; font-weight:bold; font-size:13px;">📋 Active Patients</a>
+                <a href="/patients-dashboard?tab=cancel_bills" style="background:#fff; color:#b91c1c; border:1px solid #b91c1c; padding:8px 16px; border-radius:6px; text-decoration:none; font-weight:bold; font-size:13px;">🚫 Cancel Bills</a>
+            </div>
+
+            {f'''
+            <div style="background:#fdecea; border:1px solid #f5c6cb; color:#c0392b; padding:12px 18px; border-radius:8px; margin-bottom:16px; font-weight:bold; display:flex; align-items:center; gap:10px;">
+                <i class="fa-solid fa-circle-check"></i> Bill {html.escape(cancelled_bill)} has been cancelled and moved to Cancelled Records.
+            </div>
+            ''' if cancelled_bill else ''}
             
             <form method="get" action="/patients-dashboard" class="filter-card">
                 <div class="filter-group" style="flex: 2;">
@@ -2962,6 +3207,13 @@ def manage_doctors(request: Request):
             <td>{d['name']}</td>
             <td>{d['specialization'] or '-'}</td>
             <td>{d['phone'] or '-'}</td>
+            <td>
+                <form action="/update-doctor-commission/{d['id']}" method="post" style="display:flex; gap:4px; align-items:center;">
+                    <input type="number" name="commission_rate" step="0.1" min="0" max="100" value="{d['commission_rate'] if 'commission_rate' in d.keys() and d['commission_rate'] is not None else 0}" style="width:60px; padding:4px; border:1px solid #cbd5e1; border-radius:4px; font-size:12px;">
+                    <span style="font-size:12px;">%</span>
+                    <button type="submit" style="background:#0f4c81; color:white; border:none; padding:4px 8px; border-radius:4px; font-size:11px; cursor:pointer;">Save</button>
+                </form>
+            </td>
             <td style="text-align:center;">
                 <a href="/delete-doctor/{d['id']}" onclick="return confirm('Delete this doctor? Existing patient records/reports that already reference this doctor by name are not affected.');"
                    style="color:#e53e3e; text-decoration:none; font-weight:700; font-size:12px; background:rgba(229,62,62,0.1); padding:5px 10px; border-radius:5px;">
@@ -3012,6 +3264,10 @@ def manage_doctors(request: Request):
                     <label>Phone Number:</label>
                     <input type="text" name="phone" placeholder="0771234567">
                 </div>
+                <div class="form-group">
+                    <label>Commission Rate (%):</label>
+                    <input type="number" name="commission_rate" step="0.1" min="0" max="100" value="0" placeholder="e.g. 10">
+                </div>
                 <button type="submit" class="btn">Add Doctor</button>
             </form>
 
@@ -3022,9 +3278,10 @@ def manage_doctors(request: Request):
                     <th>Name</th>
                     <th>Specialization</th>
                     <th>Phone</th>
+                    <th>Commission %</th>
                     <th style="text-align:center;">Action</th>
                 </tr>
-                {rows if rows else '<tr><td colspan="5" style="text-align:center;">No doctors added yet.</td></tr>'}
+                {rows if rows else '<tr><td colspan="6" style="text-align:center;">No doctors added yet.</td></tr>'}
             </table>
         </div>
     </body>
@@ -3032,15 +3289,30 @@ def manage_doctors(request: Request):
     """
 
 @app.post("/add-doctor")
-def add_doctor(code: str = Form(...), name: str = Form(...), specialization: str = Form(None), phone: str = Form(None)):
+def add_doctor(code: str = Form(...), name: str = Form(...), specialization: str = Form(None), phone: str = Form(None), commission_rate: float = Form(0.0)):
     conn = get_db_connection()
     cursor = conn.cursor()
     try:
-        cursor.execute("INSERT INTO doctors (code, name, specialization, phone) VALUES (?, ?, ?, ?)", 
-                       (code, name, specialization, phone))
+        cursor.execute("INSERT INTO doctors (code, name, specialization, phone, commission_rate) VALUES (?, ?, ?, ?, ?)", 
+                       (code, name, specialization, phone, commission_rate))
         conn.commit()
     except sqlite3.IntegrityError:
         pass # Code එක කලින් තිබුණොත් ignore කරයි
+    conn.close()
+    return RedirectResponse(url="/manage-doctors", status_code=303)
+
+
+@app.post("/update-doctor-commission/{doctor_id}")
+def update_doctor_commission(doctor_id: int, request: Request, commission_rate: float = Form(0.0)):
+    current_user = get_current_user(request)
+    if not user_has_access(current_user, "manage_doctors"):
+        return render_locked_page("Manage Doctors")
+
+    commission_rate = max(0.0, min(100.0, commission_rate))
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    cursor.execute("UPDATE doctors SET commission_rate = ? WHERE id = ?", (commission_rate, doctor_id))
+    conn.commit()
     conn.close()
     return RedirectResponse(url="/manage-doctors", status_code=303)
 
@@ -3192,13 +3464,14 @@ def add_test_entry(request: Request, search: str = "", selected_patient_id: int 
         cursor.execute("""
             SELECT p.id, p.title, p.name, p.age_years, p.age_months, p.age_days, p.gender, p.phone
             FROM patients p
-            WHERE p.name LIKE ? OR p.phone LIKE ?
+            WHERE (p.name LIKE ? OR p.phone LIKE ?) AND (p.is_cancelled IS NULL OR p.is_cancelled = 0)
             ORDER BY p.id DESC
         """, (search_term, search_term))
     else:
         cursor.execute("""
             SELECT p.id, p.title, p.name, p.age_years, p.age_months, p.age_days, p.gender, p.phone
             FROM patients p
+            WHERE (p.is_cancelled IS NULL OR p.is_cancelled = 0)
             ORDER BY p.id DESC
             LIMIT 20
         """)
@@ -3525,6 +3798,10 @@ def manage_tests(request: Request, dept: str = ""):
                     <input type="text" name="department" placeholder="Department (e.g. Biochemistry)">
                     <input type="text" name="specimen" placeholder="Specimen (e.g. Blood, Urine)">
                 </div>
+                <label style="display:flex;align-items:center;gap:8px;margin:8px 0 12px;font-size:13px;font-weight:700;color:#0f4c81;">
+                    <input type="checkbox" name="show_fia_graph" value="1" style="width:18px;height:18px;">
+                    Show FIA Graph on final report for this test
+                </label>
 
                 <!-- Notes / Description Section with Formatting Toolbar -->
                 <div>
@@ -3747,1921 +4024,6 @@ def seed_standard_tests_and_parameters():
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, (test_id, p_name, unit, ref, idx, def_res, inp_type,
                       1 if calculated else 0, calc_key))
-
-        conn.commit()
-    finally:
-        conn.close()
-
-
-# -------------------------------------------------------------
-# LAB 1 -> LAB 2 TEST CATALOG MIGRATION
-# -------------------------------------------------------------
-# Extracted directly from Lab 1's labsystem.db (SQLite export) - test
-# categories/tests, their parameters, and age/gender-specific reference
-# ranges ONLY. Patient records, results, invoices, share links, and user
-# credentials were never read from that file and are not included here.
-# Source counts: 28 tests, 117 parameters, 47 reference-range rows.
-LAB1_TEST_CATALOG = [
-    {
-        "test_code": 'LIPID',
-        "test_name": 'LIPID PROFILE',
-        "price": 2500.0,
-        "department": 'Biochemistry',
-        "specimen": 'Blood (Serum)',
-        "notes": '<p class="demoTitle">\xa0</p>\r\n<p data-path-to-node="0">Coronary Heart Disease (CHD) Risk Indicator Level</p>\r\n<table style="width: 692.525px;" data-path-to-node="1">\r\n<thead>\r\n<tr style="height: 13px;">\r\n<td style="height: 13px; width: 113px;"><span style="text-decoration: underline;"><strong>Parameter</strong></span></td>\r\n<td style="height: 13px; width: 179px;"><span style="text-decoration: underline;"><strong>Desirable Levels (Low Risk)</strong></span></td>\r\n<td style="height: 13px; width: 204px;"><span style="text-decoration: underline;"><strong>Borderline Levels (Average Risk)</strong></span></td>\r\n<td style="height: 13px; width: 167.525px;"><span style="text-decoration: underline;"><strong>High Levels (High Risk)</strong></span></td>\r\n</tr>\r\n</thead>\r\n<tbody>\r\n<tr style="height: 15px;">\r\n<td style="height: 15px; width: 113px;"><span data-path-to-node="1,1,0,0">Total Cholesterol</span></td>\r\n<td style="height: 15px; width: 179px;"><span data-path-to-node="1,1,1,0"><span class="math-inline" data-math="< 200\\text{ mg/dl}" data-index-in-node="0">< 200 mg/dl</span></span></td>\r\n<td style="height: 15px; width: 204px;"><span data-path-to-node="1,1,2,0"><span class="math-inline" data-math="200 - 240\\text{ mg/dl}" data-index-in-node="0">200 - 240 mg/dl</span></span></td>\r\n<td style="height: 15px; width: 167.525px;"><span data-path-to-node="1,1,3,0"><span class="math-inline" data-math="> 240\\text{ mg/dl}" data-index-in-node="0">> 240 mg/dl</span></span></td>\r\n</tr>\r\n<tr style="height: 13px;">\r\n<td style="height: 13px; width: 113px;"><span data-path-to-node="1,2,0,0">HDL-Cholesterol</span></td>\r\n<td style="height: 13px; width: 179px;"><span data-path-to-node="1,2,1,0"><span class="math-inline" data-math="\\ge 45\\text{ mg/dl}" data-index-in-node="0">\xa0> 45 mg/dl</span></span></td>\r\n<td style="height: 13px; width: 204px;"><span data-path-to-node="1,2,2,0"><span class="math-inline" data-math="35 - 45\\text{ mg/dl}" data-index-in-node="0">35 - 45 mg/dl</span></span></td>\r\n<td style="height: 13px; width: 167.525px;"><span data-path-to-node="1,2,3,0"><span class="math-inline" data-math="< 35\\text{ mg/dl}" data-index-in-node="0">< 35 mg/dl</span></span></td>\r\n</tr>\r\n<tr style="height: 13px;">\r\n<td style="height: 13px; width: 113px;"><span data-path-to-node="1,3,0,0">LDL-Cholesterol</span></td>\r\n<td style="height: 13px; width: 179px;"><span data-path-to-node="1,3,1,0"><span class="math-inline" data-math="< 130\\text{ mg/dl}" data-index-in-node="0">< 130 mg/dl</span></span></td>\r\n<td style="height: 13px; width: 204px;"><span data-path-to-node="1,3,2,0"><span class="math-inline" data-math="130 - 160\\text{ mg/dl}" data-index-in-node="0">130 - 160 mg/dl</span></span></td>\r\n<td style="height: 13px; width: 167.525px;"><span data-path-to-node="1,3,3,0"><span class="math-inline" data-math="> 160\\text{ mg/dl}" data-index-in-node="0">> 160 mg/dl</span></span></td>\r\n</tr>\r\n<tr style="height: 13px;">\r\n<td style="height: 13px; width: 113px;"><span data-path-to-node="1,4,0,0">Triglycerides</span></td>\r\n<td style="height: 13px; width: 179px;"><span data-path-to-node="1,4,1,0"><span class="math-inline" data-math="< 100\\text{ mg/dl}" data-index-in-node="0">< 100\xa0 mg/dl</span></span></td>\r\n<td style="height: 13px; width: 204px;"><span data-path-to-node="1,4,2,0"><span class="math-inline" data-math="150 - 199\\text{ mg/dl}" data-index-in-node="0">150 - 199 mg/dl</span></span></td>\r\n<td style="height: 13px; width: 167.525px;"><span data-path-to-node="1,4,3,0"><span class="math-inline" data-math="> 200\\text{ mg/dl}" data-index-in-node="0">> 200 mg/dl</span></span></td>\r\n</tr>\r\n</tbody>\r\n</table>\r\n<p>\xa0Lipid Levels for Individuals with Premature CHD (Male <55 yrs, Female <65 yrs)</p>\r\n<table style="width: 696.288px;" data-path-to-node="3">\r\n<thead>\r\n<tr>\r\n<td style="width: 114px;"><span style="text-decoration: underline;"><strong>Parameter</strong></span></td>\r\n<td style="width: 174px;"><span style="text-decoration: underline;"><strong>Desirable Levels</strong></span></td>\r\n<td style="width: 210px;"><span style="text-decoration: underline;"><strong>Borderline Levels</strong></span></td>\r\n<td style="width: 173.288px;"><span style="text-decoration: underline;"><strong>High Levels</strong></span></td>\r\n</tr>\r\n</thead>\r\n<tbody>\r\n<tr>\r\n<td style="width: 114px;"><span data-path-to-node="3,1,0,0">Total Cholesterol</span></td>\r\n<td style="width: 174px;"><span data-path-to-node="3,1,1,0"><span class="math-inline" data-math="< 170\\text{ mg/dl}" data-index-in-node="0">< 170 mg/dl</span></span></td>\r\n<td style="width: 210px;"><span data-path-to-node="3,1,2,0"><span class="math-inline" data-math="170 - 200\\text{ mg/dl}" data-index-in-node="0">170 - 200 mg/dl</span></span></td>\r\n<td style="width: 173.288px;"><span data-path-to-node="3,1,3,0"><span class="math-inline" data-math="\\ge 200\\text{ mg/dl}" data-index-in-node="0">> 200 mg/dl</span></span></td>\r\n</tr>\r\n<tr>\r\n<td style="width: 114px;"><span data-path-to-node="3,2,0,0">LDL-Cholesterol</span></td>\r\n<td style="width: 174px;"><span data-path-to-node="3,2,1,0"><span class="math-inline" data-math="< 110\\text{ mg/dl}" data-index-in-node="0">< 110 mg/dl</span></span></td>\r\n<td style="width: 210px;"><span data-path-to-node="3,2,2,0"><span class="math-inline" data-math="110 - 130\\text{ mg/dl}" data-index-in-node="0">110 - 130 mg/dl</span></span></td>\r\n<td style="width: 173.288px;"><span data-path-to-node="3,2,3,0"><span class="math-inline" data-math="\\ge 130\\text{ mg/dl}" data-index-in-node="0">> 130 mg/dl</span></span></td>\r\n</tr>\r\n</tbody>\r\n</table>\r\n<p>\xa0</p>\r\n<p>\xa0</p>\r\n<p>Test Preformed by : Dirui CS-T180 Auto-Chemistry Analyzer</p>\r\n<!-- Comments are visible in the HTML source only -->',
-        "col_alignments": 'left,right,center,center,center,38.0,13.0,8.0,14.0,27.0',
-        "show_fia_graph": 0,
-        "parameters": [
-            {
-                "param_name": 'TOTAL CHOLESTEROL\t\t',
-                "unit": 'mg/dL',
-                "ref_range": '< 200',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 1,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'HDL - CHOLESTEROL ',
-                "unit": 'mg/dL',
-                "ref_range": '> 45',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 2,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'TRIGLYCERIDES',
-                "unit": 'mg/dL',
-                "ref_range": '< 150',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 3,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'LDL - CHOLESTEROL ',
-                "unit": 'mg/dL',
-                "ref_range": '< 160',
-                "is_calculated": 1,
-                "calculation_key": 'friedewald_ldl',
-                "display_order": 4,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'VLDL - CHOLESTEROL ',
-                "unit": 'mg/dL',
-                "ref_range": '< 40',
-                "is_calculated": 1,
-                "calculation_key": 'vldl',
-                "display_order": 5,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'CHOLESTEROL/HDL RATIO',
-                "unit": '',
-                "ref_range": '< 5',
-                "is_calculated": 1,
-                "calculation_key": 'chol_hdl_ratio',
-                "display_order": 6,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-        ],
-    },
-    {
-        "test_code": 'RFT',
-        "test_name": 'RENAL PROFILE (RFT)',
-        "price": 2500.0,
-        "department": 'Biochemistry',
-        "specimen": 'Blood (Serum)',
-        "notes": '',
-        "col_alignments": 'left,right,center,left,center,38.0,13.0,8.0,20.0,27.0',
-        "show_fia_graph": 0,
-        "parameters": [
-            {
-                "param_name": 'BLOOD UREA',
-                "unit": 'mg/dL',
-                "ref_range": '10-50',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 1,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'SERUM CREATININE',
-                "unit": 'mg/dL',
-                "ref_range": '0.6 - 1.3',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 2,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [
-                    {"gender": 'Male', "age_from_days": 6935, "age_to_days": 73000, "low": 0.7, "high": 1.3},
-                    {"gender": 'Female', "age_from_days": 6935, "age_to_days": 73000, "low": 0.6, "high": 1.1},
-                ],
-            },
-            {
-                "param_name": 'eGFR',
-                "unit": 'mL/min/1.73m²',
-                "ref_range": '',
-                "is_calculated": 1,
-                "calculation_key": 'ckd_epi_2021',
-                "display_order": 3,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'URIC ACID, SERUM',
-                "unit": 'mg/dL',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 4,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [
-                    {"gender": 'Male', "age_from_days": 1, "age_to_days": 73000, "low": 3.4, "high": 7.0},
-                    {"gender": 'Female', "age_from_days": 1, "age_to_days": 73000, "low": 2.4, "high": 5.7},
-                ],
-            },
-            {
-                "param_name": 'CALCIUM, SERUM',
-                "unit": 'mg/dL',
-                "ref_range": '8.1-10.4',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 5,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'INORGANIC PHOSPHOROUS',
-                "unit": 'mg/dL',
-                "ref_range": '2.68-4.50',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 6,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'SODIUM, SERUM',
-                "unit": 'mmol/L',
-                "ref_range": '135-148',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 7,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'POTASSIUM, SERUM',
-                "unit": 'mmol/L',
-                "ref_range": '3.5-5.3',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 8,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'CHLORIDE, SERUM',
-                "unit": 'mmol/L',
-                "ref_range": '95-111',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 9,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-        ],
-    },
-    {
-        "test_code": 'CREAT-EGFR',
-        "test_name": 'CREATININE WITH EGFR',
-        "price": 700.0,
-        "department": 'Biochemistry',
-        "specimen": 'Blood (Serum)',
-        "notes": '<p class="demoTitle">\xa0</p>\r\n<p>\xa0</p>\r\n<p data-path-to-node="0">Estimated Glomerular Filtration Rate (eGFR) and Staging of Chronic Kidney Disease (CKD)</p>\r\n<table style="width: 625px;" data-path-to-node="1">\r\n<thead>\r\n<tr>\r\n<td style="width: 160.725px;"><span style="text-decoration: underline;"><strong>CKD Stage</strong></span></td>\r\n<td style="width: 172.275px;"><span style="text-decoration: underline;"><strong>eGFR (mL/min/1.73m2)</strong></span></td>\r\n<td style="width: 271px;"><span style="text-decoration: underline;"><strong>Description</strong></span></td>\r\n</tr>\r\n</thead>\r\n<tbody>\r\n<tr>\r\n<td style="width: 160.725px;"><span data-path-to-node="1,1,0,0">Stage 1</span></td>\r\n<td style="width: 172.275px;"><span data-path-to-node="1,1,1,0"><span class="math-inline" data-math="\\ge 90" data-index-in-node="0">>=90</span></span></td>\r\n<td style="width: 271px;"><span data-path-to-node="1,1,2,0">Normal or increased GFR</span></td>\r\n</tr>\r\n<tr>\r\n<td style="width: 160.725px;"><span data-path-to-node="1,2,0,0">Stage 2</span></td>\r\n<td style="width: 172.275px;"><span data-path-to-node="1,2,1,0"><span class="math-inline" data-math="60 - 89" data-index-in-node="0">60 - 89</span></span></td>\r\n<td style="width: 271px;"><span data-path-to-node="1,2,2,0">Normal or slightly decreased GFR</span></td>\r\n</tr>\r\n<tr>\r\n<td style="width: 160.725px;"><span data-path-to-node="1,3,0,0">Stage 3A</span></td>\r\n<td style="width: 172.275px;"><span data-path-to-node="1,3,1,0"><span class="math-inline" data-math="45 - 59" data-index-in-node="0">45 - 59</span></span></td>\r\n<td style="width: 271px;"><span data-path-to-node="1,3,2,0">Mild to moderate decreased in GFR</span></td>\r\n</tr>\r\n<tr>\r\n<td style="width: 160.725px;"><span data-path-to-node="1,4,0,0">Stage 3B</span></td>\r\n<td style="width: 172.275px;"><span data-path-to-node="1,4,1,0"><span class="math-inline" data-math="30 - 44" data-index-in-node="0">30 - 44</span></span></td>\r\n<td style="width: 271px;"><span data-path-to-node="1,4,2,0">Moderate to severe decreased in GFR</span></td>\r\n</tr>\r\n<tr>\r\n<td style="width: 160.725px;"><span data-path-to-node="1,5,0,0">Stage 4</span></td>\r\n<td style="width: 172.275px;"><span data-path-to-node="1,5,1,0"><span class="math-inline" data-math="15 - 29" data-index-in-node="0">15 - 29</span></span></td>\r\n<td style="width: 271px;"><span data-path-to-node="1,5,2,0">Severe decreased in GFR</span></td>\r\n</tr>\r\n<tr>\r\n<td style="width: 160.725px;"><span data-path-to-node="1,6,0,0">Stage 5</span></td>\r\n<td style="width: 172.275px;"><span data-path-to-node="1,6,1,0"><span class="math-inline" data-math="<15" data-index-in-node="0"><15</span>\xa0or on dialysis</span></td>\r\n<td style="width: 271px;"><span data-path-to-node="1,6,2,0">End stage kidney failure</span></td>\r\n</tr>\r\n</tbody>\r\n</table>\r\n<p>\xa0</p>\r\n<p>Test Preformed by : Dirui CS-T180 Auto-Chemistry Analyzer</p>\r\n<!-- Comments are visible in the HTML source only -->',
-        "col_alignments": 'left,right,center,left,center,38.0,13.0,8.0,18.0,27.0',
-        "show_fia_graph": 0,
-        "parameters": [
-            {
-                "param_name": 'SERUM CREATININE\t\t',
-                "unit": 'mg/dL',
-                "ref_range": '0.6 - 1.3',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 1,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [
-                    {"gender": 'Male', "age_from_days": 6935, "age_to_days": 73000, "low": 0.7, "high": 1.3},
-                    {"gender": 'Female', "age_from_days": 6935, "age_to_days": 73000, "low": 0.6, "high": 1.1},
-                ],
-            },
-            {
-                "param_name": 'ESTIMATED GFR',
-                "unit": 'mL/min/1.73m²',
-                "ref_range": '',
-                "is_calculated": 1,
-                "calculation_key": 'ckd_epi_2021',
-                "display_order": 2,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-        ],
-    },
-    {
-        "test_code": 'LFT',
-        "test_name": 'LIVER FROFILE (LFT)',
-        "price": 3000.0,
-        "department": 'Biochemistry',
-        "specimen": 'Blood (Serum)',
-        "notes": '',
-        "col_alignments": 'left,right,center,left,center,38.0,13.0,8.0,14.0,27.0',
-        "show_fia_graph": 0,
-        "parameters": [
-            {
-                "param_name": 'SERUM PROTEIN TOTAL',
-                "unit": ' g/dL',
-                "ref_range": '6.6-8.7',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 1,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'SERUM ALBUMIN',
-                "unit": ' g/dL',
-                "ref_range": '4.0-5.5',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 2,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'GLOBULIN',
-                "unit": ' g/dL',
-                "ref_range": '2.4-3.7',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 3,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'A/G RATIO',
-                "unit": '',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 4,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": '.',
-                "unit": '',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 5,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'SERUM BILIRUBIN TOTAL',
-                "unit": ' mg/dL',
-                "ref_range": '< 1.1',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 6,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'SERUM BILIRUBIN DIRECT',
-                "unit": ' mg/dL',
-                "ref_range": '< 0.3',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 7,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'SERUM BILIRUBIN INDIRECT',
-                "unit": ' mg/dL',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 8,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": '.',
-                "unit": '',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 9,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'SERUM ALKALINE PHOSPHATASE',
-                "unit": ' u/L',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 10,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [
-                    {"gender": 'Male', "age_from_days": 1, "age_to_days": 73000, "low": 45.0, "high": 125.0},
-                    {"gender": 'Female', "age_from_days": 7300, "age_to_days": 17885, "low": 35.0, "high": 100.0},
-                    {"gender": 'Female', "age_from_days": 18250, "age_to_days": 73000, "low": 50.0, "high": 135.0},
-                ],
-            },
-            {
-                "param_name": 'S.G.O.T.(AST)',
-                "unit": ' u/L',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 11,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [
-                    {"gender": 'Male', "age_from_days": 1, "age_to_days": 73000, "low": None, "high": 38.0},
-                    {"gender": 'Female', "age_from_days": 1, "age_to_days": 73000, "low": None, "high": 31.0},
-                ],
-            },
-            {
-                "param_name": 'S.G.P.T.(ALT)',
-                "unit": ' u/L',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 12,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [
-                    {"gender": 'Male', "age_from_days": 1, "age_to_days": 73000, "low": 9.0, "high": 40.0},
-                    {"gender": 'Female', "age_from_days": 1, "age_to_days": 73000, "low": 7.0, "high": 38.0},
-                ],
-            },
-            {
-                "param_name": 'GAMMA G.T.',
-                "unit": ' u/L',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 13,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [
-                    {"gender": 'Male', "age_from_days": 1, "age_to_days": 73000, "low": 10.0, "high": 60.0},
-                    {"gender": 'Female', "age_from_days": 1, "age_to_days": 73000, "low": 7.0, "high": 45.0},
-                ],
-            },
-        ],
-    },
-    {
-        "test_code": 'HBA1C',
-        "test_name": 'GLYCOSYLATED HAEMOGLOBIN (HBA1C)',
-        "price": 1800.0,
-        "department": 'Biochemistry',
-        "specimen": 'EDTA Blood',
-        "notes": '<p class="demoTitle">&nbsp;</p>\r\n<p><!-- Comments are visible in the HTML source only --></p>\r\n<p>&nbsp;<span style="text-decoration: underline;"><strong data-path-to-node="0" data-index-in-node="0">HbA1c Interpretation Guidelines</strong></span></p>\r\n<table style="width: 574.875px;" data-path-to-node="1">\r\n<thead>\r\n<tr style="height: 13px;">\r\n<td style="width: 108px; height: 13px;"><span style="text-decoration: underline;"><strong>Range (%)</strong></span></td>\r\n<td style="width: 451.875px; height: 13px;"><span style="text-decoration: underline;"><strong>Interpretation &amp; Description</strong></span></td>\r\n</tr>\r\n</thead>\r\n<tbody>\r\n<tr style="height: 13px;">\r\n<td style="width: 108px; height: 13px;"><span data-path-to-node="1,1,0,0">Below 5.6%</span></td>\r\n<td style="width: 451.875px; height: 13px;"><span data-path-to-node="1,1,1,0">Excellent Control (Normal range as a non-diabetic).</span></td>\r\n</tr>\r\n<tr style="height: 13px;">\r\n<td style="width: 108px; height: 13px;"><span data-path-to-node="1,2,0,0">5.6 &ndash; 7.0%</span></td>\r\n<td style="width: 451.875px; height: 13px;"><span data-path-to-node="1,2,1,0">Good Control, as a Diabetic.</span></td>\r\n</tr>\r\n<tr style="height: 13px;">\r\n<td style="width: 108px; height: 13px;"><span data-path-to-node="1,3,0,0">7.0 &ndash; 8.0%</span></td>\r\n<td style="width: 451.875px; height: 13px;"><span data-path-to-node="1,3,1,0">Fair Control, should attempt to lower the value.</span></td>\r\n</tr>\r\n<tr style="height: 13px;">\r\n<td style="width: 108px; height: 13px;"><span data-path-to-node="1,4,0,0">8.0 &ndash; 10.0%</span></td>\r\n<td style="width: 451.875px; height: 13px;"><span data-path-to-node="1,4,1,0">Unsatisfactory Control, needs attention to lower the value.</span></td>\r\n</tr>\r\n<tr style="height: 13px;">\r\n<td style="width: 108px; height: 13px;"><span data-path-to-node="1,5,0,0">10.0 or above</span></td>\r\n<td style="width: 451.875px; height: 13px;"><span data-path-to-node="1,5,1,0">Very poor control, immediate vigorous action needed to lower the value.</span></td>\r\n</tr>\r\n</tbody>\r\n</table>\r\n<p>&nbsp;</p>\r\n<p>&nbsp;</p>\r\n<p>Test Method : Fluorescence Immunoassay (FIA)</p>',
-        "col_alignments": 'left,left,none,left,none,10.0,5.0,5.0,10.0,10.0',
-        "show_fia_graph": 1,
-        "parameters": [
-            {
-                "param_name": 'HbA1c',
-                "unit": '%',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 1,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-        ],
-    },
-    {
-        "test_code": 'FBS',
-        "test_name": ' FASTING BLOOD GLUCOSE, VENOUS(FBS)',
-        "price": 180.0,
-        "department": 'Biochemistry',
-        "specimen": 'Blood',
-        "notes": '<p class="demoTitle">\xa0</p>\r\n<p><span style="text-decoration: underline;">Interpretation</span></p>\r\n<p>65-109 Normal</p>\r\n<p>110-125 Impaired</p>\r\n<p>> 126 Diabetic\xa0</p>\r\n<p>\xa0</p>\r\n<p>\xa0</p>\r\n<p>Test Preformed by : Dirui CS-T180 Auto-Chemistry Analyzer</p>\r\n<!-- Comments are visible in the HTML source only -->',
-        "col_alignments": 'left,right,center,center,center,38.0,13.0,8.0,14.0,27.0',
-        "show_fia_graph": 0,
-        "parameters": [
-            {
-                "param_name": 'FASTING BLOOD GLUCOSE',
-                "unit": 'mg/dL',
-                "ref_range": '65-109',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 1,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-        ],
-    },
-    {
-        "test_code": 'RBS',
-        "test_name": 'RANDOM BLOOD GLUCOSE VENOUS(RBS)',
-        "price": 180.0,
-        "department": 'Biochemistry',
-        "specimen": 'Blood',
-        "notes": '<p class="demoTitle">&nbsp;</p>\r\n<p><span style="text-decoration: underline;">Interpretation</span></p>\r\n<p>&lt; 140&nbsp;&nbsp;Normal</p>\r\n<p>140-199 Prediabetes Range</p>\r\n<p>&gt; 200 Diabetic&nbsp;</p>\r\n<p>&lt; 70&nbsp;&nbsp;Low Blood Sugar</p>\r\n<p>&nbsp;</p>\r\n<p>&nbsp;</p>\r\n<p>Test Preformed by : Dirui CS-T180 Auto-Chemistry Analyzer</p>\r\n<!-- Comments are visible in the HTML source only -->',
-        "col_alignments": 'left,right,left,center,center,38.0,13.0,8.0,14.0,27.0',
-        "show_fia_graph": 0,
-        "parameters": [
-            {
-                "param_name": 'RANDOM BLOOD GLUCOSE',
-                "unit": 'mg/dL',
-                "ref_range": '70-140',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 1,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-        ],
-    },
-    {
-        "test_code": 'PPBS',
-        "test_name": 'POST PRANDIAL BLOOD GLUCOSE VENOUS(PPBS)',
-        "price": 180.0,
-        "department": 'Biochemistry',
-        "specimen": 'Blood',
-        "notes": '<p class="demoTitle">&nbsp;</p>\r\n<p><span style="text-decoration: underline;">Interpretation</span></p>\r\n<p>&lt; 140&nbsp;&nbsp;Normal</p>\r\n<p>140-199 Prediabetes Range</p>\r\n<p>&gt; 200 Diabetic&nbsp;</p>\r\n<p>&nbsp;</p>\r\n<p>&nbsp;</p>\r\n<p>Test Preformed by : Dirui CS-T180 Auto-Chemistry Analyzer</p>\r\n<!-- Comments are visible in the HTML source only -->',
-        "col_alignments": 'left,right,left,center,center,38.0,13.0,8.0,14.0,27.0',
-        "show_fia_graph": 0,
-        "parameters": [
-            {
-                "param_name": 'POST PRANDIAL BLOOD GLUCOSE',
-                "unit": 'mg/dL',
-                "ref_range": '70-140',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 1,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-        ],
-    },
-    {
-        "test_code": 'ASTALT',
-        "test_name": ' S.G.O.T (AST) / S.G.P.T (ALT)',
-        "price": 1400.0,
-        "department": 'Biochemistry',
-        "specimen": 'Blood',
-        "notes": '<p class="demoTitle">&nbsp;</p>\r\n<p>&nbsp;</p>\r\n<p>Test Preformed by : Dirui CS-T180 Auto-Chemistry Analyzer</p>\r\n<!-- Comments are visible in the HTML source only -->',
-        "col_alignments": 'left,right,left,center,center,38.0,13.0,8.0,14.0,27.0',
-        "show_fia_graph": 0,
-        "parameters": [
-            {
-                "param_name": 'S.G.O.T. (AST)',
-                "unit": 'U/L',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 1,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [
-                    {"gender": 'Male', "age_from_days": 1, "age_to_days": 73000, "low": None, "high": 38.0},
-                    {"gender": 'Female', "age_from_days": 1, "age_to_days": 73000, "low": None, "high": 31.0},
-                ],
-            },
-            {
-                "param_name": 'S.G.P.T. (ALT)',
-                "unit": 'U/L',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 2,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [
-                    {"gender": 'Male', "age_from_days": 1, "age_to_days": 73000, "low": 9.0, "high": 40.0},
-                    {"gender": 'Female', "age_from_days": 1, "age_to_days": 73000, "low": 7.0, "high": 38.0},
-                ],
-            },
-        ],
-    },
-    {
-        "test_code": 'BU',
-        "test_name": 'BLOOD UREA',
-        "price": 700.0,
-        "department": 'Biochemistry',
-        "specimen": 'Blood',
-        "notes": '<p class="demoTitle">&nbsp;</p>\r\n<p>&nbsp;</p>\r\n<p>Test Preformed by : Dirui CS-T180 Auto-Chemistry Analyzer</p>\r\n<!-- Comments are visible in the HTML source only -->',
-        "col_alignments": 'left,right,left,center,center,38.0,13.0,8.0,14.0,27.0',
-        "show_fia_graph": 0,
-        "parameters": [
-            {
-                "param_name": 'BLOOD UREA,SERUM',
-                "unit": 'mg/dL',
-                "ref_range": '10-50',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 1,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-        ],
-    },
-    {
-        "test_code": 'ESR',
-        "test_name": ' ERYTHROCYTE SEDIMENTATION RATE(ESR)',
-        "price": 400.0,
-        "department": 'Haematology',
-        "specimen": 'Blood',
-        "notes": '<p class="demoTitle">\xa0</p>\r\n<p data-path-to-node="0"><span style="text-decoration: underline;">Reference Ranges by Age and Gender</span></p>\r\n<table style="width: 425.263px;" data-path-to-node="1">\r\n<thead>\r\n<tr style="height: 13px;">\r\n<td style="width: 124px; height: 13px;"><span style="text-decoration: underline;"><strong>Age Group</strong></span></td>\r\n<td style="width: 139px; height: 13px;"><span style="text-decoration: underline;"><strong>Male (Upper Limit)</strong></span></td>\r\n<td style="width: 141.263px; height: 13px;"><span style="text-decoration: underline;"><strong>Female (Upper Limit)</strong></span></td>\r\n</tr>\r\n</thead>\r\n<tbody>\r\n<tr style="height: 13px;">\r\n<td style="width: 124px; height: 13px;"><span data-path-to-node="1,1,0,0">17 – 50 Years</span></td>\r\n<td style="width: 139px; height: 13px;"><span data-path-to-node="1,1,1,0"><span class="math-inline" data-math="< 10\\text{ mm}" data-index-in-node="0">< 10 mm</span></span></td>\r\n<td style="width: 141.263px; height: 13px;"><span data-path-to-node="1,1,2,0"><span class="math-inline" data-math="< 12\\text{ mm}" data-index-in-node="0">< 12 mm</span></span></td>\r\n</tr>\r\n<tr style="height: 13px;">\r\n<td style="width: 124px; height: 13px;"><span data-path-to-node="1,2,0,0">51 – 60 Years</span></td>\r\n<td style="width: 139px; height: 13px;"><span data-path-to-node="1,2,1,0"><span class="math-inline" data-math="< 12\\text{ mm}" data-index-in-node="0">< 12 mm</span></span></td>\r\n<td style="width: 141.263px; height: 13px;"><span data-path-to-node="1,2,2,0"><span class="math-inline" data-math="< 19\\text{ mm}" data-index-in-node="0">< 19 mm</span></span></td>\r\n</tr>\r\n<tr style="height: 13.6px;">\r\n<td style="width: 124px; height: 13.6px;"><span data-path-to-node="1,3,0,0">61 – 70 Years</span></td>\r\n<td style="width: 139px; height: 13.6px;"><span data-path-to-node="1,3,1,0"><span class="math-inline" data-math="< 14\\text{ mm}" data-index-in-node="0">< 14 mm</span></span></td>\r\n<td style="width: 141.263px; height: 13.6px;"><span data-path-to-node="1,3,2,0"><span class="math-inline" data-math="< 20\\text{ mm}" data-index-in-node="0">< 20 mm</span></span></td>\r\n</tr>\r\n<tr style="height: 13px;">\r\n<td style="width: 124px; height: 13px;"><span data-path-to-node="1,4,0,0">> 70 Years</span></td>\r\n<td style="width: 139px; height: 13px;"><span data-path-to-node="1,4,1,0"><span class="math-inline" data-math="< 30\\text{ mm}" data-index-in-node="0">< 30 mm</span></span></td>\r\n<td style="width: 141.263px; height: 13px;"><span data-path-to-node="1,4,2,0"><span class="math-inline" data-math="< 35\\text{ mm}" data-index-in-node="0">< 35 mm</span></span></td>\r\n</tr>\r\n</tbody>\r\n</table>\r\n<p data-path-to-node="2"><span style="text-decoration: underline;">Pediatric and Pregnancy Reference Ranges</span></p>\r\n<table style="width: 401.3px;" data-path-to-node="3">\r\n<thead>\r\n<tr>\r\n<td style="width: 183px;"><span style="text-decoration: underline;"><strong>Category / Stage</strong></span></td>\r\n<td style="width: 203.3px;"><span style="text-decoration: underline;"><strong>Upper Limit</strong></span></td>\r\n</tr>\r\n</thead>\r\n<tbody>\r\n<tr>\r\n<td style="width: 183px;"><span data-path-to-node="3,1,0,0">Newborns</span></td>\r\n<td style="width: 203.3px;"><span data-path-to-node="3,1,1,0"><span class="math-inline" data-math="< 10\\text{ mm}" data-index-in-node="0">< 10 mm</span></span></td>\r\n</tr>\r\n<tr>\r\n<td style="width: 183px;"><span data-path-to-node="3,2,0,0">Neonatal to Puberty</span></td>\r\n<td style="width: 203.3px;"><span data-path-to-node="3,2,1,0"><span class="math-inline" data-math="< 13\\text{ mm}" data-index-in-node="0">< 13 mm</span></span></td>\r\n</tr>\r\n<tr>\r\n<td style="width: 183px;"><span data-path-to-node="3,3,0,0">Pregnancy (Early)</span></td>\r\n<td style="width: 203.3px;"><span data-path-to-node="3,3,1,0"><span class="math-inline" data-math="< 48\\text{ mm}" data-index-in-node="0">< 48 mm</span></span></td>\r\n</tr>\r\n<tr>\r\n<td style="width: 183px;"><span data-path-to-node="3,4,0,0">Pregnancy (Late)</span></td>\r\n<td style="width: 203.3px;"><span data-path-to-node="3,4,1,0"><span class="math-inline" data-math="< 70\\text{ mm}" data-index-in-node="0">< 70 mm</span></span></td>\r\n</tr>\r\n</tbody>\r\n</table>\r\n<p data-path-to-node="0">\xa0</p>\r\n<!-- Comments are visible in the HTML source only -->',
-        "col_alignments": 'left,left,none,left,none,10.0,5.0,5.0,10.0,10.0',
-        "show_fia_graph": 0,
-        "parameters": [
-            {
-                "param_name": 'E.S.R. 1 st Hour',
-                "unit": 'mm',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 1,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-        ],
-    },
-    {
-        "test_code": 'FBC',
-        "test_name": ' FULL BLOOD COUNT(FBC)',
-        "price": 400.0,
-        "department": 'Haematology',
-        "specimen": 'Blood (EDTA)',
-        "notes": '<p>&nbsp;</p>\r\n<p>Test Preformed by : Sysmex KX-21N Automated Analyzer&nbsp;</p>',
-        "col_alignments": 'left,right,center,left,center,38.0,13.0,8.0,14.0,27.0',
-        "show_fia_graph": 0,
-        "parameters": [
-            {
-                "param_name": 'HAEMOGLOBIN',
-                "unit": 'g/dL',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 1,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [
-                    {"gender": 'Both', "age_from_days": 1, "age_to_days": 28, "low": 14.5, "high": 22.5},
-                    {"gender": 'Both', "age_from_days": 30, "age_to_days": 330, "low": 10.0, "high": 14.0},
-                    {"gender": 'Both', "age_from_days": 365, "age_to_days": 1825, "low": 11.0, "high": 14.0},
-                    {"gender": 'Both', "age_from_days": 2190, "age_to_days": 4380, "low": 11.5, "high": 15.5},
-                    {"gender": 'Female', "age_from_days": 4745, "age_to_days": 73000, "low": 12.0, "high": 15.5},
-                    {"gender": 'Male', "age_from_days": 4745, "age_to_days": 73000, "low": 13.0, "high": 17.5},
-                ],
-            },
-            {
-                "param_name": 'RBC',
-                "unit": '×10⁶/µL',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 2,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [
-                    {"gender": 'Both', "age_from_days": 1, "age_to_days": 330, "low": 4.0, "high": 6.6},
-                    {"gender": 'Both', "age_from_days": 365, "age_to_days": 4380, "low": 3.9, "high": 5.3},
-                    {"gender": 'Female', "age_from_days": 4745, "age_to_days": 73000, "low": 3.8, "high": 5.2},
-                    {"gender": 'Male', "age_from_days": 4745, "age_to_days": 73000, "low": 4.3, "high": 5.9},
-                ],
-            },
-            {
-                "param_name": 'PCV',
-                "unit": '%',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 3,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [
-                    {"gender": 'Both', "age_from_days": 1, "age_to_days": 330, "low": 44.0, "high": 64.0},
-                    {"gender": 'Both', "age_from_days": 365, "age_to_days": 4380, "low": 35.0, "high": 45.0},
-                    {"gender": 'Female', "age_from_days": 4745, "age_to_days": 73000, "low": 36.0, "high": 46.0},
-                    {"gender": 'Male', "age_from_days": 4745, "age_to_days": 73000, "low": 40.0, "high": 53.0},
-                ],
-            },
-            {
-                "param_name": 'MCV',
-                "unit": 'fl',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 4,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [
-                    {"gender": 'Both', "age_from_days": 1, "age_to_days": 330, "low": 95.0, "high": 121.0},
-                    {"gender": 'Both', "age_from_days": 365, "age_to_days": 1825, "low": 75.0, "high": 87.0},
-                    {"gender": 'Both', "age_from_days": 2190, "age_to_days": 4380, "low": 77.0, "high": 95.0},
-                    {"gender": 'Both', "age_from_days": 4745, "age_to_days": 73000, "low": 80.0, "high": 100.0},
-                ],
-            },
-            {
-                "param_name": 'MCH',
-                "unit": 'pg',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 5,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [
-                    {"gender": 'Both', "age_from_days": 1, "age_to_days": 330, "low": 31.0, "high": 37.0},
-                    {"gender": 'Both', "age_from_days": 365, "age_to_days": 4380, "low": 24.0, "high": 30.0},
-                    {"gender": 'Both', "age_from_days": 4745, "age_to_days": 73000, "low": 27.0, "high": 33.0},
-                ],
-            },
-            {
-                "param_name": 'MCHC',
-                "unit": 'g/dL',
-                "ref_range": '32-36',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 6,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'RDW-CV',
-                "unit": '%',
-                "ref_range": '11.5-14.5',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 7,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": '.',
-                "unit": '.',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 8,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'PLATELET COUNT',
-                "unit": '×10³/µL\t',
-                "ref_range": '150-450',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 9,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'MPV',
-                "unit": 'fL',
-                "ref_range": '7.4-10.4',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 10,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": '.',
-                "unit": '',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 11,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'WBC',
-                "unit": '×10³/µL\t',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 12,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [
-                    {"gender": 'Both', "age_from_days": 1, "age_to_days": 30, "low": 9.0, "high": 30.0},
-                    {"gender": 'Both', "age_from_days": 30, "age_to_days": 330, "low": 6.0, "high": 17.5},
-                    {"gender": 'Both', "age_from_days": 365, "age_to_days": 4380, "low": 4.5, "high": 13.5},
-                    {"gender": 'Both', "age_from_days": 4745, "age_to_days": 73000, "low": 4.0, "high": 11.0},
-                ],
-            },
-            {
-                "param_name": 'DIFFERENTIAL COUNT',
-                "unit": '',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 13,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 1,
-                "ranges": [],
-            },
-            {
-                "param_name": 'NEUTROPHILS',
-                "unit": '%',
-                "ref_range": '40-75',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 14,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'LYMPHOCYTES',
-                "unit": '%',
-                "ref_range": '20-45',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 15,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'EOSINOPHILS',
-                "unit": '%',
-                "ref_range": '< 6',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 16,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'MONOCYTES',
-                "unit": '%',
-                "ref_range": '< 10',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 17,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'BASOPHILS',
-                "unit": '%',
-                "ref_range": '< 1',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 18,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": '.',
-                "unit": '',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 19,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-        ],
-    },
-    {
-        "test_code": 'TSH',
-        "test_name": ' THYROID STIMULATING HORMONE (TSH)',
-        "price": 1700.0,
-        "department": 'Endocrinology',
-        "specimen": 'Blood',
-        "notes": '<p>&nbsp;</p>\r\n<p data-path-to-node="0"><span style="text-decoration: underline;">Ranges of Expected Values by Age</span></p>\r\n<table style="width: 315.587px;" data-path-to-node="1">\r\n<thead>\r\n<tr>\r\n<td style="width: 107px;"><span style="text-decoration: underline;"><strong>Age Range</strong></span></td>\r\n<td style="width: 193.587px;"><span style="text-decoration: underline;"><strong>Normal Range (&mu;IU/ml)</strong></span></td>\r\n</tr>\r\n</thead>\r\n<tbody>\r\n<tr>\r\n<td style="width: 107px;"><span data-path-to-node="1,1,0,0">&lt; 3 Days</span></td>\r\n<td style="width: 193.587px;"><span data-path-to-node="1,1,1,0"><span class="math-inline" data-math="0.68 - 29.0" data-index-in-node="0">0.68 - 29.0</span></span></td>\r\n</tr>\r\n<tr>\r\n<td style="width: 107px;"><span data-path-to-node="1,2,0,0">4 - 30 Days</span></td>\r\n<td style="width: 193.587px;"><span data-path-to-node="1,2,1,0"><span class="math-inline" data-math="0.51 - 11.00" data-index-in-node="0">0.51 - 11.00</span></span></td>\r\n</tr>\r\n<tr>\r\n<td style="width: 107px;"><span data-path-to-node="1,3,0,0">1 - 12 Months</span></td>\r\n<td style="width: 193.587px;"><span data-path-to-node="1,3,1,0"><span class="math-inline" data-math="0.55 - 6.7" data-index-in-node="0">0.55 - 6.7</span></span></td>\r\n</tr>\r\n<tr>\r\n<td style="width: 107px;"><span data-path-to-node="1,4,0,0">1 - 6 Years</span></td>\r\n<td style="width: 193.587px;"><span data-path-to-node="1,4,1,0"><span class="math-inline" data-math="0.45 - 6.0" data-index-in-node="0">0.45 - 6.0</span></span></td>\r\n</tr>\r\n<tr>\r\n<td style="width: 107px;"><span data-path-to-node="1,5,0,0">6 - 12 Years</span></td>\r\n<td style="width: 193.587px;"><span data-path-to-node="1,5,1,0"><span class="math-inline" data-math="0.61 - 5.2" data-index-in-node="0">0.61 - 5.2</span></span></td>\r\n</tr>\r\n<tr>\r\n<td style="width: 107px;"><span data-path-to-node="1,6,0,0">12 - 15 Years</span></td>\r\n<td style="width: 193.587px;"><span data-path-to-node="1,6,1,0"><span class="math-inline" data-math="0.36 - 4.7" data-index-in-node="0">0.36 - 4.7</span></span></td>\r\n</tr>\r\n<tr>\r\n<td style="width: 107px;"><span data-path-to-node="1,7,0,0">Adults</span></td>\r\n<td style="width: 193.587px;"><span data-path-to-node="1,7,1,0"><span class="math-inline" data-math="0.38 - 4.31" data-index-in-node="0">0.38 - 4.31</span></span></td>\r\n</tr>\r\n</tbody>\r\n</table>\r\n<p data-path-to-node="2"><span style="text-decoration: underline;">Pregnancy Reference Ranges</span></p>\r\n<table style="width: 313.038px;" data-path-to-node="3">\r\n<thead>\r\n<tr>\r\n<td style="width: 107px;"><span style="text-decoration: underline;"><strong>Trimester</strong></span></td>\r\n<td style="width: 192.038px;"><span style="text-decoration: underline;"><strong>Normal Range (&mu;IU/ml)</strong></span></td>\r\n</tr>\r\n</thead>\r\n<tbody>\r\n<tr>\r\n<td style="width: 107px;"><span data-path-to-node="3,1,0,0">1st Trimester</span></td>\r\n<td style="width: 192.038px;"><span data-path-to-node="3,1,1,0"><span class="math-inline" data-math="0.33 - 4.59" data-index-in-node="0">0.33 - 4.59</span></span></td>\r\n</tr>\r\n<tr>\r\n<td style="width: 107px;"><span data-path-to-node="3,2,0,0">2nd Trimester</span></td>\r\n<td style="width: 192.038px;"><span data-path-to-node="3,2,1,0"><span class="math-inline" data-math="0.35 - 4.10" data-index-in-node="0">0.35 - 4.10</span></span></td>\r\n</tr>\r\n<tr>\r\n<td style="width: 107px;"><span data-path-to-node="3,3,0,0">3rd Trimester</span></td>\r\n<td style="width: 192.038px;"><span data-path-to-node="3,3,1,0"><span class="math-inline" data-math="0.21 - 3.15" data-index-in-node="0">0.21 - 3.15</span></span></td>\r\n</tr>\r\n</tbody>\r\n</table>\r\n<p>&nbsp;</p>\r\n<p><strong>Test Method : Fluorescence Immunoassay (FIA)</strong></p>\r\n<p><strong>Analytical Sensitivity : &lt; 0.09&nbsp; &micro;IU/m</strong>l</p>\r\n<p data-path-to-node="0">&nbsp;</p>',
-        "col_alignments": 'left,right,left,center,center,38.0,13.0,8.0,14.0,27.0',
-        "show_fia_graph": 0,
-        "parameters": [
-            {
-                "param_name": '3rd Generation,TSH',
-                "unit": 'µIU/ml',
-                "ref_range": '0.38-4.31',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 1,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [
-                    {"gender": 'Both', "age_from_days": 365, "age_to_days": 2190, "low": 0.45, "high": 6.0},
-                ],
-            },
-        ],
-    },
-    {
-        "test_code": 'CRP',
-        "test_name": 'C-REACTIVE PROTEIN(CRP)',
-        "price": 800.0,
-        "department": 'Biochemistry',
-        "specimen": 'Blood',
-        "notes": '<p data-path-to-node="2,0"><span style="text-decoration: underline;"><strong data-path-to-node="2,0" data-index-in-node="0">INTERPRETATION</strong></span></p>\r\n<ul data-path-to-node="2,1">\r\n<li>\r\n<p data-path-to-node="2,1,0,0"><strong data-path-to-node="2,1,0,0" data-index-in-node="0">&lt; 8.0 mg/L</strong> : Excludes any inflammatory process</p>\r\n</li>\r\n<li>\r\n<p data-path-to-node="2,1,1,0"><strong data-path-to-node="2,1,1,0" data-index-in-node="0">8.0 &ndash; 40.0 mg/L</strong> : Slight to moderate inflammatory disease</p>\r\n</li>\r\n<li>\r\n<p data-path-to-node="2,1,2,0"><strong data-path-to-node="2,1,2,0" data-index-in-node="0">&gt; 40.0 mg/L</strong> : Extensive inflammatory disease</p>\r\n</li>\r\n</ul>',
-        "col_alignments": 'left,right,center,center,center,38.0,13.0,8.0,14.0,27.0',
-        "show_fia_graph": 0,
-        "parameters": [
-            {
-                "param_name": 'C-REACTIVE PROTEIN\t\t',
-                "unit": 'mg/L',
-                "ref_range": '< 8',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 1,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-        ],
-    },
-    {
-        "test_code": 'ALT',
-        "test_name": 'ALANINE TRANSAMINASE (ALT)',
-        "price": 700.0,
-        "department": 'Biochemistry',
-        "specimen": 'Blood',
-        "notes": '<p data-path-to-node="2,0">&nbsp;</p>\r\n<p data-path-to-node="2,0">&nbsp;</p>\r\n<p data-path-to-node="2,0">&nbsp;</p>\r\n<p data-path-to-node="2,0">Test Preformed by : Dirui CS-T180 Auto-Chemistry Analyzer</p>',
-        "col_alignments": 'left,right,center,center,center,38.0,13.0,8.0,14.0,27.0',
-        "show_fia_graph": 0,
-        "parameters": [
-            {
-                "param_name": 'S.G.P.T. (ALT)',
-                "unit": 'U/L',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 1,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [
-                    {"gender": 'Male', "age_from_days": 1, "age_to_days": 73000, "low": 9.0, "high": 40.0},
-                    {"gender": 'Female', "age_from_days": 1, "age_to_days": 73000, "low": 7.0, "high": 38.0},
-                ],
-            },
-        ],
-    },
-    {
-        "test_code": 'RF',
-        "test_name": 'RHEUMATOID FACTOR',
-        "price": 800.0,
-        "department": 'Serology',
-        "specimen": 'Blood',
-        "notes": '<p data-path-to-node="2,0">&nbsp;</p>\r\n<p>&nbsp;</p>\r\n<ul>\r\n<li>\r\n<p data-path-to-node="1,0,0"><strong data-path-to-node="1,0,0" data-index-in-node="0">Clinical Note:</strong></p>\r\n<ul data-path-to-node="1,0,1">\r\n<li>\r\n<p data-path-to-node="1,0,1,0,0">Positive reactions may occur in conditions other than Rheumatoid Arthritis, such as mononucleosis, hepatitis, syphilis, other active infections, and in elderly patients. However, when tested quantitatively, most of these specimens yield very low results.</p>\r\n</li>\r\n<li>\r\n<p data-path-to-node="1,0,1,1,0">False negative results may be observed in patients during the early stages or sub-clinical chronic phases of the disease.</p>\r\n</li>\r\n</ul>\r\n</li>\r\n<li>\r\n<p data-path-to-node="1,1,0"><strong data-path-to-node="1,1,0" data-index-in-node="0">Methodology:</strong></p>\r\n<ul data-path-to-node="1,1,1">\r\n<li>\r\n<p data-path-to-node="1,1,1,0,0"><strong data-path-to-node="1,1,1,0,0" data-index-in-node="0">Test Method:</strong> Semi-Quantitative Test</p>\r\n</li>\r\n</ul>\r\n</li>\r\n</ul>\r\n<p>&nbsp;</p>\r\n<p>&nbsp;</p>',
-        "col_alignments": 'left,right,center,center,center,38.0,13.0,8.0,14.0,27.0',
-        "show_fia_graph": 0,
-        "parameters": [
-            {
-                "param_name": 'RHEUMATOID FACTOR',
-                "unit": ' IU/ml',
-                "ref_range": '< 8',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 1,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-        ],
-    },
-    {
-        "test_code": 'SE',
-        "test_name": 'ELECTROLYTES PROFILE - SERUM',
-        "price": 1500.0,
-        "department": 'Biochemistry',
-        "specimen": 'Blood',
-        "notes": '<p>&nbsp;</p>\r\n<p>Test Done by: Genrui GE300 Automated Analayzer</p>',
-        "col_alignments": 'left,right,center,left,center,38.0,13.0,8.0,14.0,27.0',
-        "show_fia_graph": 0,
-        "parameters": [
-            {
-                "param_name": 'SERUM SODIUM',
-                "unit": ' mmol/L',
-                "ref_range": '135-148',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 1,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'SERUM POTASSIUM',
-                "unit": ' mmol/L',
-                "ref_range": '3.5-5.3',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 2,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'CHLORIDE',
-                "unit": 'mmol/L',
-                "ref_range": '95-111',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 3,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-        ],
-    },
-    {
-        "test_code": 'OGTT',
-        "test_name": 'ORAL GLUCOSE TOLERANCE TEST (75G GLUCOSE)',
-        "price": 800.0,
-        "department": 'Biochemistry',
-        "specimen": 'Blood',
-        "notes": '\r\n<p><strong>75g Oral Glucose Load Administered</strong></p>\r\n<p>\xa0</p>\r\n<p>\xa0</p>',
-        "col_alignments": 'left,right,center,center,center,38.0,13.0,8.0,14.0,27.0',
-        "show_fia_graph": 0,
-        "parameters": [
-            {
-                "param_name": 'FASTING BLOOD GLUCOSE,VENOUS  \t\t',
-                "unit": 'mg/dL',
-                "ref_range": '65-109',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 1,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": '1ST HOUR BLOOD GLUCOSE,VENOUS  \t\t',
-                "unit": 'mg/dL',
-                "ref_range": '< 180',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 2,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": '2ND HOUR BLOOD GLUCOSE,VENOUS  \t\t',
-                "unit": 'mg/dL',
-                "ref_range": '< 140',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 3,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-        ],
-    },
-    {
-        "test_code": 'UMA',
-        "test_name": ' MICROALBUMIN IN URINE (UMA)',
-        "price": 1500.0,
-        "department": 'Biochemistry',
-        "specimen": 'Urine',
-        "notes": '<p data-path-to-node="2,0">&nbsp;</p>\r\n<p data-path-to-node="3,0">&nbsp;</p>\r\n<p data-path-to-node="3,0"><strong data-path-to-node="3,0" data-index-in-node="0">Urine Microalbumin / Urine Creatinine Ratio Reference Ranges</strong></p>\r\n<ul data-path-to-node="3,1">\r\n<li>\r\n<p data-path-to-node="3,1,0,0"><strong data-path-to-node="3,1,0,0" data-index-in-node="0">&lt; 30.00 mg/g</strong> : Normal (No Microalbuminuria)</p>\r\n</li>\r\n<li>\r\n<p data-path-to-node="3,1,1,0"><strong data-path-to-node="3,1,1,0" data-index-in-node="0">30.00 &ndash; 300.00 mg/g</strong> : Microalbuminuria (Early Kidney Disease Risk)</p>\r\n</li>\r\n<li>\r\n<p data-path-to-node="3,1,2,0"><strong data-path-to-node="3,1,2,0" data-index-in-node="0">&gt; 300.00 mg/g</strong> : Macroalbuminuria (Overt Albuminuria)</p>\r\n</li>\r\n</ul>\r\n<p>&nbsp;</p>\r\n<p>&nbsp;</p>',
-        "col_alignments": 'left,right,center,center,center,38.0,13.0,8.0,14.0,27.0',
-        "show_fia_graph": 0,
-        "parameters": [
-            {
-                "param_name": 'URINE MICROALBUMIN\t\t',
-                "unit": 'mg/L',
-                "ref_range": '< 20',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 1,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'URINE CREATININE',
-                "unit": 'mg/dL',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 2,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'URINE MICROALBUMIN/CREATININE RATIO\t\t',
-                "unit": 'mg of Albumin / g Creatinine',
-                "ref_range": '< 30',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 3,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-        ],
-    },
-    {
-        "test_code": 'UFR',
-        "test_name": 'URINE ANALYSIS (UFR)',
-        "price": 400.0,
-        "department": 'Pathology',
-        "specimen": 'Urine',
-        "notes": '',
-        "col_alignments": 'left,left,none,center,none,20.0,20.0,8.0,14.0,27.0',
-        "show_fia_graph": 0,
-        "parameters": [
-            {
-                "param_name": 'COLOUR',
-                "unit": '',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 1,
-                "default_result": 'PALE YELLOW',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'APPEARANCE',
-                "unit": '',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 2,
-                "default_result": 'SLIGHTLY CLOUDY',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'SPECIFIC GRAVITY',
-                "unit": '',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 3,
-                "default_result": '1.015',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'REACTION(pH)',
-                "unit": '',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 4,
-                "default_result": '6.5',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'PROTEIN',
-                "unit": 'mg/dL',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 5,
-                "default_result": 'NIL ',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'SUGAR',
-                "unit": '%',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 6,
-                "default_result": 'NIL ',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'KETONES',
-                "unit": '',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 7,
-                "default_result": 'NIL ',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'UROBILINOGEN',
-                "unit": '',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 8,
-                "default_result": 'NORMAL AMOUNT',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'BILE PIGMENT',
-                "unit": '',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 9,
-                "default_result": 'NIL ',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'NITRITE',
-                "unit": '',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 10,
-                "default_result": 'NIL ',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'CENTRIFUGED DEPOSITE',
-                "unit": '',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 11,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 1,
-                "ranges": [],
-            },
-            {
-                "param_name": 'PUS CELLS',
-                "unit": '/HPF',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 12,
-                "default_result": 'OCCASIONAL',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'RED CELLS',
-                "unit": '/HPF',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 13,
-                "default_result": 'OCCASIONAL',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'EPITHELIAL CELLS',
-                "unit": '/HPF',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 14,
-                "default_result": 'FEW',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'CASTS',
-                "unit": '/HPF',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 15,
-                "default_result": 'NIL ',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'CRYSTAL',
-                "unit": '/HPF',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 16,
-                "default_result": 'NIL ',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'ORGANISMS',
-                "unit": '/HPF',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 17,
-                "default_result": 'NIL ',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'OTHER',
-                "unit": '/HPF',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 18,
-                "default_result": 'NIL ',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-        ],
-    },
-    {
-        "test_code": 'T4',
-        "test_name": 'THYROXINE (T4)',
-        "price": 0.0,
-        "department": 'Endocrynology',
-        "specimen": 'Blood',
-        "notes": '<p>&nbsp;</p>\r\n<p>&nbsp;</p>\r\n<p>Test Method : Enzyme Linked Fluorescence Assay(ELFA)</p>',
-        "col_alignments": 'left,right,center,center,center,38.0,13.0,8.0,14.0,27.0',
-        "show_fia_graph": 0,
-        "parameters": [
-            {
-                "param_name": 'FREE T4',
-                "unit": 'ng/dL',
-                "ref_range": '0.70-1.80',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 1,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-        ],
-    },
-    {
-        "test_code": 'CRCA',
-        "test_name": 'SERUM ALBUMIN, CORRECTED CALCIUM',
-        "price": 0.0,
-        "department": 'Biochemistry',
-        "specimen": 'Blood',
-        "notes": '',
-        "col_alignments": 'left,right,center,left,center,38.0,13.0,8.0,14.0,27.0',
-        "show_fia_graph": 0,
-        "parameters": [
-            {
-                "param_name": 'CALCIUM, SERUM',
-                "unit": 'mg/dL',
-                "ref_range": '8.1-10.4',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 1,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'ALBUMIN, SERUM',
-                "unit": 'g/dL',
-                "ref_range": '4.0-5.5',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 2,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'CORRECTED CALCIUM',
-                "unit": 'mg/dL',
-                "ref_range": '8.5-10.2',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 3,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-        ],
-    },
-    {
-        "test_code": 'INR',
-        "test_name": 'PROTHROMBIN TIME & INR',
-        "price": 0.0,
-        "department": 'Haematology',
-        "specimen": 'Blood',
-        "notes": '<p>&nbsp;</p>\r\n<p>ISI Value : 1.02</p>',
-        "col_alignments": 'left,right,center,left,center,38.0,13.0,8.0,14.0,27.0',
-        "show_fia_graph": 0,
-        "parameters": [
-            {
-                "param_name": 'PROTHROMBIN TIME(PT)',
-                "unit": 'Seconds',
-                "ref_range": '10-14',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 1,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'NORMAL CONTROL',
-                "unit": 'Seconds',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 2,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'PROTHROMBIN RATIO',
-                "unit": '',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 3,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'INR',
-                "unit": '',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 4,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-        ],
-    },
-    {
-        "test_code": 'SFR',
-        "test_name": ' STOOLS FULL REPORT (SFR)',
-        "price": 400.0,
-        "department": 'Clinical Pathology',
-        "specimen": 'Stool',
-        "notes": '',
-        "col_alignments": 'left,left,none,center,none,20.0,10.0,8.0,14.0,27.0',
-        "show_fia_graph": 0,
-        "parameters": [
-            {
-                "param_name": 'CONSISTENCY',
-                "unit": '',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 1,
-                "default_result": '',
-                "input_type": 'text',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'COLOUR',
-                "unit": '',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 2,
-                "default_result": 'BROWNISH YELLOW',
-                "input_type": 'text',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'MICROSCOPY',
-                "unit": '',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 3,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 1,
-                "ranges": [],
-            },
-            {
-                "param_name": 'RBC',
-                "unit": '/HPF',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 4,
-                "default_result": 'NIL',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'WBC',
-                "unit": '/HPF',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 5,
-                "default_result": 'OCCASIONAL',
-                "input_type": 'text',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'MACROPHAGE',
-                "unit": '',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 6,
-                "default_result": 'NIL',
-                "input_type": 'text',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'EPITHELIAL CELLS',
-                "unit": '',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 7,
-                "default_result": 'NIL',
-                "input_type": 'text',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'AMOEBAE',
-                "unit": '',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 8,
-                "default_result": 'NIL',
-                "input_type": 'text',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'OVA & CYSTS',
-                "unit": '',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 9,
-                "default_result": 'NIL',
-                "input_type": 'text',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'OTHER PARASITES',
-                "unit": '',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 10,
-                "default_result": 'NIL',
-                "input_type": 'text',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'CHARCOT- LEYDEN CRYSTAL',
-                "unit": '',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 11,
-                "default_result": 'NIL',
-                "input_type": 'text',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'FATTY ACID CRYSTAL',
-                "unit": '',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 12,
-                "default_result": 'NIL',
-                "input_type": 'text',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'STARCH GRANULES',
-                "unit": '',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 13,
-                "default_result": 'NIL',
-                "input_type": 'text',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'MUSCLE FIBRES',
-                "unit": '',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 14,
-                "default_result": 'NIL',
-                "input_type": 'text',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'MUCUS',
-                "unit": '',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 15,
-                "default_result": 'NIL',
-                "input_type": 'text',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'UNDIGESTED FOOD PARTICLES           ',
-                "unit": '',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 16,
-                "default_result": 'NIL',
-                "input_type": 'text',
-                "is_bold": 0,
-                "ranges": [],
-            },
-        ],
-    },
-    {
-        "test_code": 'UACR',
-        "test_name": 'URINE ALBUMIN CREATININE RATIO (UACR)',
-        "price": 1500.0,
-        "department": 'Biochemistry',
-        "specimen": 'Urine',
-        "notes": '<p>&nbsp;</p>\r\n<p>Referance Value : A ratio of &lt; 0.20 can be considered as normal</p>\r\n<p>&nbsp;</p>\r\n<p>Test preformed by : Dirui CS-T180 auto-chemistry analyzer</p>',
-        "col_alignments": 'left,right,center,left,center,38.0,13.0,8.0,14.0,27.0',
-        "show_fia_graph": 0,
-        "parameters": [
-            {
-                "param_name": 'URINE ALBUMIN',
-                "unit": 'mg/dL',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 1,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'URINE CREATININE',
-                "unit": 'mg/dL',
-                "ref_range": '',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 2,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-            {
-                "param_name": 'URINE ALBUMIN/CREATININE RATIO',
-                "unit": '',
-                "ref_range": '< 0.20',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 3,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-        ],
-    },
-    {
-        "test_code": 'PO4',
-        "test_name": 'INORGANIC PHOSPHOROUS - SERUM',
-        "price": 0.0,
-        "department": 'Biochemistry',
-        "specimen": 'Blood',
-        "notes": '<p>&nbsp;</p>\r\n<p>&nbsp;</p>\r\n<p>Test Preformed by : Dirui CS-T180 Auto-Chemistry Analyzer</p>',
-        "col_alignments": 'left,right,center,left,center,38.0,13.0,8.0,14.0,27.0',
-        "show_fia_graph": 0,
-        "parameters": [
-            {
-                "param_name": 'PHOSPHOROUS, SERUM',
-                "unit": 'mg/dL',
-                "ref_range": '2.68-4.50',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 1,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-        ],
-    },
-    {
-        "test_code": 'CA2+',
-        "test_name": 'IONIZED CALCIUM',
-        "price": 0.0,
-        "department": 'Biochemistry',
-        "specimen": 'Blood',
-        "notes": '<p>\xa0</p>\r\n<p>Test Done by: Genrui GE300 Automated Analayzer</p>',
-        "col_alignments": 'left,right,center,left,center,38.0,13.0,8.0,14.0,27.0',
-        "show_fia_graph": 0,
-        "parameters": [
-            {
-                "param_name": 'IONIZED CALCIUM',
-                "unit": 'mmol/L',
-                "ref_range": '1.12-1.32',
-                "is_calculated": 0,
-                "calculation_key": None,
-                "display_order": 1,
-                "default_result": '',
-                "input_type": 'numeric',
-                "is_bold": 0,
-                "ranges": [],
-            },
-        ],
-    },
-    {
-        "test_code": 'UC',
-        "test_name": 'URINE CULTURE & ABST',
-        "price": 0.0,
-        "department": 'Microbiology ',
-        "specimen": 'Urine ',
-        "notes": '',
-        "col_alignments": 'left,center,center,left,left,38.0,13.0,8.0,14.0,27.0',
-        "show_fia_graph": 0,
-        "parameters": [
-        ],
-    },
-]
-
-
-def seed_lab1_tests():
-    """
-    One-time (safe to re-run) migration of Lab 1's test catalog into this
-    Lab 2 database: test categories/tests, their parameters (in original
-    display order), and age/gender-specific reference ranges - nothing
-    else. Modeled on seed_standard_tests_and_parameters()'s exact
-    conventions:
-      - Creates missing tests/parameters/ranges only.
-      - Never deletes or overwrites existing data in this database.
-      - Respects deleted_standard_parameters, so if this Lab 2 instance
-        already explicitly deleted one of these parameters, it will not
-        be resurrected.
-      - Matches existing tests by test_code (falling back to a
-        case-insensitive test_name match), and existing parameters by
-        (test_id, param_name) - so running this against a database that
-        already has some overlapping tests just fills in whatever is
-        actually missing, rather than creating duplicates.
-    """
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    try:
-        _ensure_column(cursor, "tests", "test_code", "test_code TEXT")
-        _ensure_column(cursor, "tests", "notes", "notes TEXT")
-        _ensure_column(cursor, "tests", "col_alignments", "col_alignments TEXT")
-        _ensure_column(cursor, "tests", "show_fia_graph", "show_fia_graph INTEGER DEFAULT 0")
-        _ensure_column(cursor, "test_parameters", "display_order", "display_order INTEGER DEFAULT 0")
-        _ensure_column(cursor, "test_parameters", "default_result", "default_result TEXT")
-        _ensure_column(cursor, "test_parameters", "input_type", "input_type TEXT DEFAULT \'numeric\'")
-        _ensure_column(cursor, "test_parameters", "is_calculated", "is_calculated INTEGER DEFAULT 0")
-        _ensure_column(cursor, "test_parameters", "calculation_key", "calculation_key TEXT")
-        _ensure_column(cursor, "test_parameters", "is_bold", "is_bold INTEGER DEFAULT 0")
-
-        for item in LAB1_TEST_CATALOG:
-            cursor.execute(
-                "SELECT id FROM tests WHERE test_code = ? OR LOWER(test_name) = LOWER(?) LIMIT 1",
-                (item["test_code"], item["test_name"])
-            )
-            row = cursor.fetchone()
-            if row:
-                test_id = row[0]
-            else:
-                cursor.execute("""
-                    INSERT INTO tests
-                        (test_name, price, department, specimen, test_code, notes, col_alignments, show_fia_graph)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """, (item["test_name"], item["price"], item["department"], item["specimen"],
-                      item["test_code"], item["notes"], item["col_alignments"], item["show_fia_graph"]))
-                test_id = cursor.lastrowid
-
-            for p in item["parameters"]:
-                cursor.execute(
-                    "SELECT id FROM test_parameters WHERE test_id = ? AND LOWER(param_name) = LOWER(?) LIMIT 1",
-                    (test_id, p["param_name"])
-                )
-                existing = cursor.fetchone()
-                if existing:
-                    param_id = existing[0]
-                else:
-                    # Respect an explicit prior deletion on THIS Lab 2
-                    # instance - never resurrect a parameter someone here
-                    # already removed via /delete-parameter.
-                    cursor.execute(
-                        "SELECT 1 FROM deleted_standard_parameters WHERE test_id = ? AND param_name_lower = ? LIMIT 1",
-                        (test_id, p["param_name"].strip().lower())
-                    )
-                    if cursor.fetchone():
-                        continue
-
-                    cursor.execute("""
-                        INSERT INTO test_parameters
-                            (test_id, param_name, unit, ref_range, display_order, default_result,
-                             input_type, is_calculated, calculation_key, is_bold)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """, (test_id, p["param_name"], p["unit"], p["ref_range"], p["display_order"],
-                          p["default_result"], p["input_type"], p["is_calculated"],
-                          p["calculation_key"], p["is_bold"]))
-                    param_id = cursor.lastrowid
-
-                # Age/gender-specific reference ranges for this parameter.
-                # Matched on the full (gender, age_from_days, age_to_days)
-                # triple so re-running this never creates duplicate rules.
-                for r in p["ranges"]:
-                    cursor.execute("""
-                        SELECT id FROM param_ref_ranges
-                        WHERE param_id = ? AND gender = ? AND age_from_days = ? AND age_to_days = ?
-                        LIMIT 1
-                    """, (param_id, r["gender"], r["age_from_days"], r["age_to_days"]))
-                    if cursor.fetchone():
-                        continue
-                    cursor.execute("""
-                        INSERT INTO param_ref_ranges (param_id, gender, age_from_days, age_to_days, low, high)
-                        VALUES (?, ?, ?, ?, ?, ?)
-                    """, (param_id, r["gender"], r["age_from_days"], r["age_to_days"], r["low"], r["high"]))
 
         conn.commit()
     finally:
@@ -6382,6 +4744,7 @@ def add_main_test(
     department: str = Form(""), 
     specimen: str = Form(""), 
     notes: str = Form(""),
+    show_fia_graph: Optional[str] = Form(None),
     align_inv: str = Form("left"),
     align_res: str = Form("center"),
     align_flag: str = Form("center"),
@@ -6415,12 +4778,17 @@ def add_main_test(
         conn.commit()
     except sqlite3.OperationalError:
         pass
+    try:
+        cursor.execute("ALTER TABLE tests ADD COLUMN show_fia_graph INTEGER DEFAULT 0")
+        conn.commit()
+    except sqlite3.OperationalError:
+        pass
 
     try:
         cursor.execute("""
-            INSERT INTO tests (test_code, test_name, price, department, specimen, notes, col_alignments) 
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-        """, (test_code.upper(), test_name.upper(), price, department, specimen, notes, alignments))
+            INSERT INTO tests (test_code, test_name, price, department, specimen, notes, col_alignments, show_fia_graph) 
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """, (test_code.upper(), test_name.upper(), price, department, specimen, notes, alignments, 1 if show_fia_graph else 0))
         conn.commit()
     except sqlite3.IntegrityError:
         pass
@@ -6439,14 +4807,14 @@ def edit_test_category_page(test_id: int):
     # whether /add-main-test has ever run. Each guarded separately so one
     # already-existing column never blocks the others (see /add-main-test
     # for why chaining these in a single try/except is unsafe with libsql).
-    for col_def in ("notes TEXT", "col_alignments TEXT", "test_code TEXT"):
+    for col_def in ("notes TEXT", "col_alignments TEXT", "test_code TEXT", "show_fia_graph INTEGER DEFAULT 0"):
         try:
             cursor.execute(f"ALTER TABLE tests ADD COLUMN {col_def}")
             conn.commit()
         except sqlite3.OperationalError:
             pass
 
-    cursor.execute("SELECT test_name, price, department, specimen, notes, col_alignments, test_code FROM tests WHERE id = ?", (test_id,))
+    cursor.execute("SELECT test_name, price, department, specimen, notes, col_alignments, test_code, COALESCE(show_fia_graph, 0) FROM tests WHERE id = ?", (test_id,))
     test = cursor.fetchone()
     conn.close()
 
@@ -6466,6 +4834,7 @@ def edit_test_category_page(test_id: int):
     department_value = test[2] if test[2] else ""
     specimen_value = test[3] if test[3] else ""
     test_code_value = test[6] if test[6] else ""
+    show_fia_graph_value = bool(test[7]) if len(test) > 7 else False
 
     return f"""
     <!DOCTYPE html>
@@ -6519,6 +4888,12 @@ def edit_test_category_page(test_id: int):
                     <label>Notes / Details (Appears below print results):</label>
                     <textarea name="notes">{notes_value}</textarea>
                 </div>
+                <div class="form-group" style="padding:10px 12px;border:1px solid #dbeafe;background:#f8fbff;border-radius:7px;">
+                    <label style="display:flex;align-items:center;gap:8px;margin:0;color:#0f4c81;">
+                        <input type="checkbox" name="show_fia_graph" value="1" style="width:18px;height:18px;" {"checked" if show_fia_graph_value else ""}>
+                        Show FIA Graph on final report for this test
+                    </label>
+                </div>
 
                 <div class="form-group" style="background:#f9f9f9; padding:15px; border-radius:8px; border:1px solid #eee;">
                     <label style="color:#0f4c81;">Report Column Alignments & Widths:</label>
@@ -6567,6 +4942,7 @@ def update_test_category(
     test_code: str = Form(""),
     test_name: str = Form(...), price: float = Form(0.0), 
     department: str = Form(""), specimen: str = Form(""), notes: str = Form(""),
+    show_fia_graph: Optional[str] = Form(None),
     align_inv: str = Form("left"), align_res: str = Form("center"),
     align_flag: str = Form("center"), align_unit: str = Form("left"), align_ref: str = Form("left"),
     width_inv: float = Form(38), width_res: float = Form(13), width_flag: float = Form(8),
@@ -6578,7 +4954,7 @@ def update_test_category(
 
     # Same independent per-column guards as the GET page and /add-main-test,
     # so saving never fails with "no such column" regardless of DB history.
-    for col_def in ("notes TEXT", "col_alignments TEXT", "test_code TEXT"):
+    for col_def in ("notes TEXT", "col_alignments TEXT", "test_code TEXT", "show_fia_graph INTEGER DEFAULT 0"):
         try:
             cursor.execute(f"ALTER TABLE tests ADD COLUMN {col_def}")
             conn.commit()
@@ -6595,9 +4971,9 @@ def update_test_category(
     try:
         cursor.execute("""
             UPDATE tests 
-            SET test_code = ?, test_name = ?, price = ?, department = ?, specimen = ?, notes = ?, col_alignments = ?
+            SET test_code = ?, test_name = ?, price = ?, department = ?, specimen = ?, notes = ?, col_alignments = ?, show_fia_graph = ?
             WHERE id = ?
-        """, (test_code.upper(), test_name.upper(), price, department, specimen, notes, alignments, test_id))
+        """, (test_code.upper(), test_name.upper(), price, department, specimen, notes, alignments, 1 if show_fia_graph else 0, test_id))
         conn.commit()
     except sqlite3.IntegrityError:
         # test_name is UNIQUE - another category already has this exact
@@ -6827,7 +5203,7 @@ def select_patient(search: str = "", selected_patient_id: int = None):
                    r.id as report_id
             FROM patients p
             LEFT JOIN reports r ON p.id = r.patient_id
-            WHERE p.name LIKE ? OR p.phone LIKE ?
+            WHERE (p.name LIKE ? OR p.phone LIKE ?) AND (p.is_cancelled IS NULL OR p.is_cancelled = 0)
             ORDER BY p.id DESC
         """, (search_term, search_term))
     else:
@@ -6837,6 +5213,7 @@ def select_patient(search: str = "", selected_patient_id: int = None):
                    r.id as report_id
             FROM patients p
             LEFT JOIN reports r ON p.id = r.patient_id
+            WHERE (p.is_cancelled IS NULL OR p.is_cancelled = 0)
             ORDER BY p.id DESC
             LIMIT 20
         """)
@@ -6951,6 +5328,14 @@ def test_entry_page(patient_id: int, test_id: int):
         
     p_cols = [desc[0] for desc in cursor.description]
     p_dict = dict(zip(p_cols, p_row))
+
+    if bool(p_dict.get("is_cancelled")):
+        conn.close()
+        manual_bill_no = str(p_dict.get("manual_bill_no") or "").strip()
+        ref_no = f"Med-{patient_id:04d}"
+        display_ref_no = f"{ref_no} / {manual_bill_no}" if manual_bill_no else ref_no
+        return render_cancelled_bill_page(display_ref_no)
+
     p_title = p_dict.get("title", "")
     p_name = p_dict.get("name", "")
     p_gender = p_dict.get("gender") or "Male"
@@ -7026,14 +5411,18 @@ def test_entry_page(patient_id: int, test_id: int):
     
     # Input field attributes: If already saved (has_results), make them disabled (Locked)
     if has_results:
-        input_attr = 'disabled style="flex: 3; padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 14px; background: #f8fafc; color: #64748b; cursor: not-allowed;"'
+        input_attr = 'disabled style="flex: 3; padding: 3px 8px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 14px; background: #f8fafc; color: #64748b; cursor: not-allowed;"'
     else:
-        input_attr = 'style="flex: 3; padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 14px; outline: none; transition: border-color 0.2s;"'
+        input_attr = 'style="flex: 3; padding: 3px 8px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 14px; outline: none; transition: border-color 0.2s;"'
 
     if params:
         for p in params:
             p_id_param = p["id"]
             p_name_val = p["p_name"]
+            # Structural spacer parameters are intentionally preserved in the
+            # database and final report, but hidden from Result Entry.
+            if str(p_name_val or "").strip() in {"", ".", "-", "_"}:
+                continue
             unit_val = p["unit"] or ""
             is_calculated = bool(p["is_calculated"]) if "is_calculated" in p.keys() else False
 
@@ -7061,7 +5450,7 @@ def test_entry_page(patient_id: int, test_id: int):
             final_val = p_val.strip() if str(p_val).strip() != "" else default_val
 
             if is_calculated:
-                calc_attr = 'readonly style="flex: 3; padding: 10px 12px; border: 1px solid #93c5fd; border-radius: 6px; font-size: 14px; background: #eff6ff; color: #1d4ed8; font-weight: 700;"'
+                calc_attr = 'readonly style="flex: 3; padding: 3px 8px; border: 1px solid #93c5fd; border-radius: 6px; font-size: 14px; background: #eff6ff; color: #1d4ed8; font-weight: 700;"'
                 badge = '<span style="background:#dbeafe;color:#1d4ed8;padding:3px 7px;border-radius:10px;font-size:10px;font-weight:700;margin-left:6px;">AUTO</span>'
             else:
                 calc_attr = input_attr
@@ -7071,14 +5460,14 @@ def test_entry_page(patient_id: int, test_id: int):
             unit_html = f'<span style="min-width:90px;font-size:12px;color:#64748b;">{html.escape(str(unit_val))}</span>' if unit_val else '<span style="min-width:90px;"></span>'
 
             param_form_html += f"""
-            <div style="display:grid; grid-template-columns: minmax(180px,2fr) minmax(120px,3fr) 100px; margin-bottom: 12px; align-items:center; gap:12px;">
+            <div style="display:grid; grid-template-columns: minmax(180px,2fr) minmax(120px,3fr) 100px; margin-bottom: 2px; align-items:center; gap:6px;">
                 <label style="font-weight:600;color:#334155;font-size:14px;">{html.escape(str(p_name_val))}{badge}{ref_html}</label>
                 <input type="text" name="param_{test_id}_{p_id_param}" value="{html.escape(final_val)}" placeholder="{'Auto calculated' if is_calculated else 'Enter result...'}" class="param-input" onkeydown="handleParamKeyNav(event, this)" {calc_attr}>
                 {unit_html}
             </div>
             """
     else:
-        main_input_attr = 'disabled style="width: 100%; padding: 10px 12px; box-sizing: border-box; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 14px; background: #f8fafc; color: #64748b; cursor: not-allowed;"' if has_results else 'style="width: 100%; padding: 10px 12px; box-sizing: border-box; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 14px; outline: none;"'
+        main_input_attr = 'disabled style="width: 100%; padding: 5px 8px; box-sizing: border-box; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 14px; background: #f8fafc; color: #64748b; cursor: not-allowed;"' if has_results else 'style="width: 100%; padding: 5px 8px; box-sizing: border-box; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 14px; outline: none;"'
         param_form_html += f"""
         <div style="margin-bottom: 15px;">
             <input type="text" name="result_{test_id}" value="{main_result_val}" placeholder="Enter test result..." {main_input_attr}>
@@ -7198,6 +5587,14 @@ def test_entry_page(patient_id: int, test_id: int):
             }}
         </style>
         <script>
+            // Preserve Result Entry position/context across save redirects and
+            // report navigation so multi-test workflows never jump to top.
+            const resultEntryScrollKey = "result-entry-scroll:{patient_id}:{test_id}";
+            window.addEventListener("beforeunload", () => sessionStorage.setItem(resultEntryScrollKey, String(window.scrollY || 0)));
+            window.addEventListener("DOMContentLoaded", () => {{
+                const y = sessionStorage.getItem(resultEntryScrollKey);
+                if (y !== null) requestAnimationFrame(() => window.scrollTo(0, Number(y) || 0));
+            }});
             // Down Arrow / Enter -> next parameter field, Up Arrow -> previous.
             // Scoped to the enclosing <form>, and preventDefault() on Enter
             // stops the form from submitting prematurely.
@@ -7221,7 +5618,7 @@ def test_entry_page(patient_id: int, test_id: int):
             <!-- Top Navigation Bar (Back Link & View Professional Report Button) -->
             <div class="no-print" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;">
                 <a href="/patient-results/{patient_id}" class="back-link">&larr; Back to Patient Overview</a>
-                <a href="/report-view/{patient_id}/{test_id}" target="_blank" class="btn-report">
+                <a href="/report-view/{patient_id}/{test_id}" target="_blank" class="btn-report" onclick="sessionStorage.setItem(resultEntryScrollKey, String(window.scrollY || 0));">
                     📄 View Professional Report
                 </a>
             </div>
@@ -7241,7 +5638,7 @@ def test_entry_page(patient_id: int, test_id: int):
                 {reset_section_html}
                 
                <div style="text-align: center; margin-top: 12px;">
-        <a href="/report-view/{patient_id}/{test_id}" target="_blank" class="btn-print no-print" style="text-decoration: none; display: inline-block; line-height: normal;">
+        <a href="/report-view/{patient_id}/{test_id}" target="_blank" class="btn-print no-print" onclick="sessionStorage.setItem(resultEntryScrollKey, String(window.scrollY || 0));" style="text-decoration: none; display: inline-block; line-height: normal;">
             📄 View & Print Professional Report
         </a>
     </div>
@@ -7261,9 +5658,9 @@ def update_patient_info(patient_id: int, patient_title: str = Form(...), patient
     try:
         cursor.execute("""
             UPDATE patients 
-            SET title = ?, name = ?, phone = ?, doctor = ?, age_years = ?, center = ?, gender = ?
+            SET title = ?, name = ?, phone = ?, doctor = ?, age_years = ?, age = ?, center = ?, gender = ?
             WHERE id = ?
-        """, (patient_title, patient_name, patient_phone, patient_doctor, patient_age, patient_center, patient_gender, patient_id))
+        """, (patient_title, patient_name, patient_phone, patient_doctor, patient_age, patient_age, patient_center, patient_gender, patient_id))
         conn.commit()
     except Exception as e:
         try:
@@ -7373,6 +5770,14 @@ def patient_results(request: Request, patient_id: int, updated: Optional[str] = 
         return HTMLResponse(content="<h3>Patient Not Found!</h3><a href='/patients-dashboard'>Back</a>", status_code=404)
 
     p = dict(patient)
+
+    if bool(p.get("is_cancelled")):
+        conn.close()
+        manual_bill_no = str(p.get("manual_bill_no") or "").strip()
+        ref_no = f"Med-{patient_id:04d}"
+        display_ref_no = f"{ref_no} / {manual_bill_no}" if manual_bill_no else ref_no
+        return render_cancelled_bill_page(display_ref_no)
+
     p_id = p.get("id")
     p_title = p.get("title") or p.get("salutation") or ""
     p_name = p.get("name") or p.get("patient_name") or p.get("full_name") or ""
@@ -7476,6 +5881,12 @@ def patient_results(request: Request, patient_id: int, updated: Optional[str] = 
                 for p_item in params:
                     p_id_param = p_item["id"]
                     p_name_val = p_item["p_name"]
+                    # Structural spacer parameters (blank, ".", "-", "_")
+                    # are intentionally preserved in the database and on
+                    # the final report, but hidden here on Result Entry -
+                    # there's nothing meaningful to type into a separator.
+                    if str(p_name_val or "").strip() in {"", ".", "-", "_"}:
+                        continue
                     default_val = p_item["default_ref_range"] if "default_ref_range" in p_item.keys() and p_item["default_ref_range"] else ""
                     p_val = ""
                     try:
@@ -7490,9 +5901,9 @@ def patient_results(request: Request, patient_id: int, updated: Optional[str] = 
                 has_results = bool(main_result and str(main_result).strip()) or has_saved_param_value
 
                 if has_results:
-                    value_input_attr = 'disabled style="flex: 2; padding: 8px 12px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 13px; outline: none; background: #f1f5f9; color: #64748b; cursor: not-allowed;"'
+                    value_input_attr = 'disabled style="flex: 2; padding: 5px 10px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 13px; outline: none; background: #f1f5f9; color: #64748b; cursor: not-allowed;"'
                 else:
-                    value_input_attr = 'style="flex: 2; padding: 8px 12px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 13px; outline: none;"'
+                    value_input_attr = 'style="flex: 2; padding: 5px 10px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 13px; outline: none;"'
 
                 lock_badge_html = '<span style="background:#fef3c7; color:#b45309; padding:3px 10px; border-radius:12px; font-size:11px; font-weight:700;"><i class="fa-solid fa-lock"></i> Locked</span>' if has_results else ""
 
@@ -7505,13 +5916,13 @@ def patient_results(request: Request, patient_id: int, updated: Optional[str] = 
                 """ if has_results else ""
 
                 categories_html += f"""
-                <div style="background: #ffffff; border: 1px solid #cbd5e1; border-radius: 8px; padding: 16px; margin-bottom: 15px; box-shadow: 0 2px 5px rgba(0,0,0,0.03);">
+                <div style="background: #ffffff; border: 1px solid #cbd5e1; border-radius: 8px; padding: 12px 14px; margin-bottom: 10px; box-shadow: 0 2px 5px rgba(0,0,0,0.03);">
                     <form action="/save-test-results" method="post" style="margin: 0;">
                         <input type="hidden" name="patient_id" value="{p_id}">
                         <input type="hidden" name="test_id" value="{t_id}">
                         <input type="hidden" name="assigned_id" value="{assigned_id}">
                         
-                        <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #f1f5f9; padding-bottom: 12px; margin-bottom: 15px;">
+                        <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #f1f5f9; padding-bottom: 8px; margin-bottom: 10px;">
                             <div style="display: flex; align-items: center; gap: 10px;">
                                 <strong style="color: #0f172a; font-size: 15px;"><i class="fa-solid fa-vial"></i> {t_name}</strong>
                                 {lock_badge_html}
@@ -7530,12 +5941,12 @@ def patient_results(request: Request, patient_id: int, updated: Optional[str] = 
                 """
                 
                 if params:
-                    categories_html += f"""<div style="display: grid; gap: 10px; margin-bottom: 12px;">"""
+                    categories_html += f"""<div style="display: grid; gap: 4px; margin-bottom: 8px;">"""
                     for p_id_param, p_name_val, default_val, p_val in param_values:
                         final_val = p_val if p_val != "" else default_val
                         
                         categories_html += f"""
-                        <div style="display: flex; align-items: center; gap: 12px;">
+                        <div style="display: flex; align-items: center; gap: 12px; padding: 2px 0;">
                             <label style="flex: 1; font-size: 13px; font-weight: 600; color: #475569;">{p_name_val}</label>
                             <input type="text" name="param_{t_id}_{p_id_param}" value="{final_val}" placeholder="Result..." class="param-input" onkeydown="handleParamKeyNav(event, this)" {value_input_attr}>
                         </div>
@@ -7596,6 +6007,12 @@ def patient_results(request: Request, patient_id: int, updated: Optional[str] = 
         alert_banner = """
         <div style="background: #dcfce7; color: #15803d; border: 1px solid #86efac; padding: 12px 16px; border-radius: 8px; margin-bottom: 20px; font-weight: 600; font-size: 13px;">
             <i class="fa-solid fa-check-circle"></i> Test results & comments saved successfully!
+        </div>
+        """
+    elif updated == "cancelled":
+        alert_banner = """
+        <div style="background: #fee2e2; color: #991b1b; border: 1px solid #fca5a5; padding: 12px 16px; border-radius: 8px; margin-bottom: 20px; font-weight: 600; font-size: 13px;">
+            <i class="fa-solid fa-ban"></i> This bill has been cancelled and is now excluded from all sales/revenue reports.
         </div>
         """
 
@@ -7668,6 +6085,7 @@ def patient_results(request: Request, patient_id: int, updated: Optional[str] = 
                 <!-- LEFT SIDE: Editable Patient Info Form -->
                 <div class="card-box" style="height: fit-content;">
                     <h3><span><i class="fa-solid fa-user-pen"></i> Edit Patient Info</span> <span style="font-size: 12px; opacity: 0.7;">#{p_id}</span></h3>
+                    <div style="font-size:15px; font-weight:700; color:#0f172a; margin:-10px 0 16px 0;">{p_title} {p_name}</div>
                     <form action="/update-patient-details" method="post">
                         <input type="hidden" name="patient_id" value="{p_id}">
                         <div class="row-2">
@@ -7676,9 +6094,11 @@ def patient_results(request: Request, patient_id: int, updated: Optional[str] = 
                                 <select name="title">
                                     <option value="Mr." {"selected" if p_title == "Mr." else ""}>Mr.</option>
                                     <option value="Mrs." {"selected" if p_title == "Mrs." else ""}>Mrs.</option>
-                                    <option value="Miss." {"selected" if p_title == "Miss." else ""}>Miss.</option>
-                                    <option value="Baby." {"selected" if p_title == "Baby." else ""}>Baby.</option>
+                                    <option value="Miss" {"selected" if p_title == "Miss" else ""}>Miss</option>
+                                    <option value="Rev." {"selected" if p_title == "Rev." else ""}>Rev.</option>
                                     <option value="Dr." {"selected" if p_title == "Dr." else ""}>Dr.</option>
+                                    <option value="Master" {"selected" if p_title == "Master" else ""}>Master</option>
+                                    <option value="Baby" {"selected" if p_title == "Baby" else ""}>Baby</option>
                                 </select>
                             </div>
                             <div class="form-group">
@@ -7844,6 +6264,40 @@ async def update_patient_details(request: Request):
         return HTMLResponse(content=f"<h3>Error updating patient details: {html.escape(str(e))}</h3>", status_code=500)
 
 # =============================================================
+# BILL / INVOICE CANCELLATION
+# =============================================================
+# A patient's registration/visit is this system's natural "invoice" -
+# it covers all tests assigned to that one visit. Cancelling it excludes
+# the whole bill from every sales/revenue report, and marks the printed
+# report so it can never be mistaken for a valid test bill.
+@app.post("/invoices/{invoice_id}/cancel")
+def cancel_invoice(invoice_id: int, request: Request):
+    current_user = get_current_user(request)
+    if not user_has_access(current_user, "reports"):
+        return render_locked_page("Cancel Bill")
+
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    cursor.execute("SELECT id, manual_bill_no FROM patients WHERE id = ?", (invoice_id,))
+    row = cursor.fetchone()
+    if not row:
+        conn.close()
+        return HTMLResponse("<h3>Patient/Bill not found!</h3>", status_code=404)
+
+    cursor.execute("UPDATE patients SET is_cancelled = 1 WHERE id = ?", (invoice_id,))
+    conn.commit()
+    conn.close()
+
+    ref_no = f"Med-{invoice_id:04d}"
+    manual_bill_no = str(row["manual_bill_no"] or "").strip()
+    display_ref_no = f"{ref_no} / {manual_bill_no}" if manual_bill_no else ref_no
+    success_msg = f"Bill {display_ref_no} cancelled successfully."
+    return RedirectResponse(
+        url=f"/patients-dashboard?tab=cancel_bills&msg={quote(success_msg, safe='')}",
+        status_code=303
+    )
+
+# =============================================================
 # 2. SAVE TEST RESULTS ROUTE (Fixed with Comment Support)
 # =============================================================
 @app.post("/save-test-results")
@@ -7857,7 +6311,14 @@ async def save_test_results(request: Request):
         
         conn = get_db_connection()
         cursor = conn.cursor()
-        
+
+        # Cancelled bills must never accept new/edited results.
+        cursor.execute("SELECT is_cancelled FROM patients WHERE id = ?", (patient_id,))
+        p_row = cursor.fetchone()
+        if p_row and bool(p_row["is_cancelled"]):
+            conn.close()
+            return render_cancelled_bill_page(f"Med-{patient_id:04d}")
+
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS patient_parameter_results (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -8003,7 +6464,7 @@ def report_download(patient_id: int, test_id: int, request: Request):
     except Exception as exc:
         return HTMLResponse(content=f"<h3>Unable to generate PDF: {html.escape(str(exc))}</h3>", status_code=500)
 
-    safe_name = re.sub(r"[^A-Za-z0-9_-]+", "_", f"PRIME_{patient_id}_{test_id}").strip("_") or "PRIME_REPORT"
+    safe_name = re.sub(r"[^A-Za-z0-9_-]+", "_", f"MEDISTAR_{patient_id}_{test_id}").strip("_") or "MEDISTAR_REPORT"
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
@@ -8034,7 +6495,7 @@ def share_reports_page(request: Request, q: str = ""):
             FROM patients p
             JOIN patient_assigned_tests pat ON pat.patient_id = p.id
             JOIN tests t ON t.id = pat.test_id
-            WHERE p.name LIKE ? OR p.phone LIKE ? OR CAST(p.id AS TEXT) = ?
+            WHERE (p.name LIKE ? OR p.phone LIKE ? OR CAST(p.id AS TEXT) = ?) AND (p.is_cancelled IS NULL OR p.is_cancelled = 0)
             ORDER BY p.id DESC, t.test_name ASC
             LIMIT 50
         """, (like, like, q.strip()))
@@ -8077,7 +6538,17 @@ def share_reports_page(request: Request, q: str = ""):
     recent_rows_html = ""
     for token, p_id, t_id, created_at, p_name, t_name in recent:
         share_url = f"{base_url}/shared-report/{token}"
-        wa_text = quote(f"Hello, here is your lab report for {t_name}: {share_url}")
+        wa_message = (
+            f"Hello {p_name},\n"
+            f"Your test report from Medistar Medical Laboratory is now ready.\n"
+            f"You can view and download your report in PDF or Image format using this secure link:\n"
+            f"🔗 {share_url}\n\n"
+            f"Thank you!"
+        )
+        wa_text = quote(wa_message)
+        # data-message carries the raw (unescaped-for-URL) template for the
+        # "Copy Message & Link" button's clipboard action.
+        copy_payload = html.escape(wa_message, quote=True)
         recent_rows_html += f"""
         <tr>
             <td style="padding:10px; border-bottom:1px solid #eee; font-weight:600;">{html.escape(p_name or "")}</td>
@@ -8087,10 +6558,14 @@ def share_reports_page(request: Request, q: str = ""):
                        style="width:100%; padding:6px; border:1px solid #cbd5e1; border-radius:4px; font-size:12px;">
             </td>
             <td style="padding:10px; border-bottom:1px solid #eee; text-align:right; white-space:nowrap;">
-                <a href="https://wa.me/?text={wa_text}" target="_blank"
+                <a href="https://api.whatsapp.com/send?text={wa_text}" target="_blank"
                    style="background:#25D366; color:white; padding:6px 10px; text-decoration:none; border-radius:4px; font-size:12px; font-weight:bold; margin-right:5px;">
-                    <i class="fa-brands fa-whatsapp"></i> WhatsApp
+                    📲 Share via WhatsApp
                 </a>
+                <button type="button" onclick="copyShareMessage(this)" data-message="{copy_payload}"
+                   style="background:#64748b; color:white; padding:6px 10px; border:none; border-radius:4px; font-size:12px; font-weight:bold; cursor:pointer; margin-right:5px;">
+                    📋 Copy Message &amp; Link
+                </button>
                 <a href="{share_url}" target="_blank"
                    style="background:#0f4c81; color:white; padding:6px 10px; text-decoration:none; border-radius:4px; font-size:12px; font-weight:bold;">
                     Open
@@ -8140,6 +6615,18 @@ def share_reports_page(request: Request, q: str = ""):
                 </table>
             </div>
         </div>
+        <script>
+            function copyShareMessage(btn) {{
+                const msg = btn.getAttribute("data-message");
+                navigator.clipboard.writeText(msg).then(function() {{
+                    const original = btn.textContent;
+                    btn.textContent = "✅ Copied!";
+                    setTimeout(function() {{ btn.textContent = original; }}, 1800);
+                }}).catch(function() {{
+                    alert("Could not copy automatically. Message:\\n\\n" + msg);
+                }});
+            }}
+        </script>
     </body>
     </html>
     """
@@ -8190,6 +6677,7 @@ def shared_report_view(token: str, request: Request):
         return HTMLResponse("<h2 style='font-family:Arial; text-align:center; margin-top:80px; color:#e74c3c;'>This report link is invalid or has expired.</h2>", status_code=404)
 
     patient_id, test_id = row[0], row[1]
+    lab_no = f"Med-{patient_id:04d}"
     inner_report = report_view(patient_id, test_id, request)
     if isinstance(inner_report, HTMLResponse):
         inner_html = inner_report.body.decode("utf-8")
@@ -8198,21 +6686,75 @@ def shared_report_view(token: str, request: Request):
     else:
         return inner_report
 
-    # Add a simple "Download PDF" bar above the existing report content,
-    # using the token so the patient never sees/needs the real patient_id
-    # or test_id in their URL bar.
-    download_bar = f"""
-    <div style="max-width:900px; margin:16px auto 0 auto; text-align:center;">
-        <a href="/shared-report/{token}/download"
-           style="display:inline-block; background:#0f4c81; color:white; padding:12px 26px; border-radius:8px; text-decoration:none; font-weight:bold; font-family:Arial, sans-serif;">
-            <i class="fa-solid fa-download"></i> Download Report (PDF)
-        </a>
+    # Hide every internal/admin control on this public page (the "Back to
+    # Edit" link and the internal print toggle in .action-bar) without
+    # needing to string-surgically remove exact HTML - a CSS override is
+    # robust regardless of how that markup changes in the future.
+    hide_admin_css = "<style>.action-bar { display: none !important; }</style>"
+
+    patient_banner = """
+    <div style="max-width:900px; margin:16px auto 0 auto; background:#eff6ff; border:1px solid #bfdbfe; border-radius:10px; padding:16px 20px; text-align:center; font-family:Arial, sans-serif; color:#1e3a5f;">
+        <strong>Your laboratory test report is ready.</strong><br>
+        You can view it online or download it directly to your device.
     </div>
     """
+
+    download_bar = f"""
+    <div style="max-width:900px; margin:14px auto 0 auto; text-align:center; font-family:Arial, sans-serif;">
+        <button onclick="downloadReportAsPdf()"
+           style="display:inline-block; background:#0f4c81; color:white; padding:12px 26px; border-radius:8px; text-decoration:none; font-weight:bold; border:none; font-size:14px; cursor:pointer; margin:4px;">
+            📄 Download PDF
+        </button>
+        <button onclick="downloadReportAsJpg()"
+           style="display:inline-block; background:#0f172a; color:white; padding:12px 26px; border-radius:8px; text-decoration:none; font-weight:bold; border:none; font-size:14px; cursor:pointer; margin:4px;">
+            🖼️ Download as JPG
+        </button>
+    </div>
+    <div id="shared-report-status" style="text-align:center; font-family:Arial, sans-serif; font-size:12px; color:#64748b; margin-top:6px;"></div>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
+    <script>
+        function _setSharedStatus(msg) {{
+            const el = document.getElementById("shared-report-status");
+            if (el) el.textContent = msg;
+        }}
+        function downloadReportAsPdf() {{
+            const el = document.querySelector(".report-page");
+            if (!el) return;
+            _setSharedStatus("Preparing PDF...");
+            html2pdf().set({{
+                margin: 0,
+                filename: "Report_{lab_no}.pdf",
+                image: {{ type: "jpeg", quality: 0.98 }},
+                html2canvas: {{ scale: 2, useCORS: true }},
+                jsPDF: {{ unit: "mm", format: "a4", orientation: "portrait" }}
+            }}).from(el).save().then(() => _setSharedStatus("")).catch(() => _setSharedStatus("Could not generate PDF - please try again."));
+        }}
+        function downloadReportAsJpg() {{
+            const el = document.querySelector(".report-page");
+            if (!el) return;
+            _setSharedStatus("Preparing image...");
+            html2canvas(el, {{ scale: 2, useCORS: true }}).then(function(canvas) {{
+                const link = document.createElement("a");
+                link.download = "Report_{lab_no}.jpg";
+                link.href = canvas.toDataURL("image/jpeg", 0.95);
+                link.click();
+                _setSharedStatus("");
+            }}).catch(() => _setSharedStatus("Could not generate image - please try again."));
+        }}
+    </script>
+    """
+
+    if "</head>" in inner_html:
+        inner_html = inner_html.replace("</head>", hide_admin_css + "</head>")
+    else:
+        inner_html = hide_admin_css + inner_html
+
     if "</body>" in inner_html:
+        inner_html = inner_html.replace("<body>", "<body>" + patient_banner)
         inner_html = inner_html.replace("</body>", download_bar + "</body>")
     else:
-        inner_html = inner_html + download_bar
+        inner_html = patient_banner + inner_html + download_bar
 
     return HTMLResponse(inner_html)
 
@@ -8341,10 +6883,54 @@ def print_settings_page(request: Request, saved: int = 0):
                             <span class="hint">Size of the designation and registration number lines below the name.</span>
                         </div>
                     </div>
+                    <div class="field-row">
+                        <div class="field">
+                            <label>Test Category Note / Interpretation Font Size (px)</label>
+                            <input type="number" name="category_note_font_size" min="6" max="20" step="1" value="{s['category_note_font_size']}">
+                            <span class="hint">Size of Test Category Notes and interpretation/guideline text on reports.</span>
+                        </div>
+                        <div class="field"></div>
+                    </div>
+                    <div class="toggle-row">
+                        <input type="checkbox" id="show_printed_on" name="show_printed_on" value="1" {"checked" if s.get('show_printed_on', 1) else ""} style="width:18px; height:18px;">
+                        <label for="show_printed_on" style="margin:0; font-size:14px;">Show “Printed on” date/time on reports</label>
+                    </div>
                     <div class="toggle-row">
                         <input type="checkbox" id="default_letterhead" name="default_letterhead" value="1" {"checked" if s['default_letterhead'] else ""} style="width:18px; height:18px;">
                         <label for="default_letterhead" style="margin:0; font-size:14px;">Show digital letterhead by default when opening a report</label>
                     </div>
+
+                    <h3 style="color:#0f4c81; font-size:15px; margin:26px 0 4px 0; border-top:1px solid #e2e8f0; padding-top:18px;">
+                        <i class="fa-solid fa-arrows-up-down-left-right"></i> FIA Graph Box Position
+                    </h3>
+                    <p style="color:#64748b; font-size:12px; margin-top:-2px;">
+                        Fine-tune nudges (in px) for the HbA1c/FIA gauge box on the report - no CSS editing needed. All default to 0 (no change from the current position).
+                    </p>
+                    <div class="field-row">
+                        <div class="field">
+                            <label>Margin Top (px)</label>
+                            <input type="number" name="fia_margin_top_px" min="-50" max="100" step="1" value="{s['fia_margin_top_px']}">
+                            <span class="hint">Positive = nudge down, negative = nudge up.</span>
+                        </div>
+                        <div class="field">
+                            <label>Margin Bottom (px)</label>
+                            <input type="number" name="fia_margin_bottom_px" min="-50" max="100" step="1" value="{s['fia_margin_bottom_px']}">
+                            <span class="hint">Extra space reserved below the graph box.</span>
+                        </div>
+                    </div>
+                    <div class="field-row">
+                        <div class="field">
+                            <label>Margin Left (px)</label>
+                            <input type="number" name="fia_margin_left_px" min="-100" max="100" step="1" value="{s['fia_margin_left_px']}">
+                            <span class="hint">Positive = nudge right, negative = nudge left.</span>
+                        </div>
+                        <div class="field">
+                            <label>Margin Right (px)</label>
+                            <input type="number" name="fia_margin_right_px" min="-50" max="100" step="1" value="{s['fia_margin_right_px']}">
+                            <span class="hint">Extra space reserved to the right of the graph box (pulls it left from the page edge).</span>
+                        </div>
+                    </div>
+
                     <button type="submit" class="save-btn"><i class="fa-solid fa-check"></i> Save Settings</button>
                     <a href="/print-settings-reset" class="reset-link" onclick="return confirm('Reset all print settings to defaults?');">Reset to defaults</a>
                 </form>
@@ -8373,10 +6959,16 @@ async def print_settings_save(request: Request):
     footer_gap_px = int(_clamp(form_data.get("footer_gap_px"), 0, 60, DEFAULT_PRINT_SETTINGS["footer_gap_px"]))
     page_side_margin_mm = int(_clamp(form_data.get("page_side_margin_mm"), 5, 30, DEFAULT_PRINT_SETTINGS["page_side_margin_mm"]))
     default_letterhead = 1 if form_data.get("default_letterhead") else 0
+    show_printed_on = 1 if form_data.get("show_printed_on") else 0
     patient_box_font_size_px = int(_clamp(form_data.get("patient_box_font_size_px"), 7, 16, DEFAULT_PRINT_SETTINGS["patient_box_font_size_px"]))
     patient_box_padding_px = int(_clamp(form_data.get("patient_box_padding_px"), 0, 15, DEFAULT_PRINT_SETTINGS["patient_box_padding_px"]))
     mlt_signature_font_size_px = int(_clamp(form_data.get("mlt_signature_font_size_px"), 6, 20, DEFAULT_PRINT_SETTINGS["mlt_signature_font_size_px"]))
     mlt_details_font_size_px = int(_clamp(form_data.get("mlt_details_font_size_px"), 6, 20, DEFAULT_PRINT_SETTINGS["mlt_details_font_size_px"]))
+    fia_margin_top_px = int(_clamp(form_data.get("fia_margin_top_px"), -50, 100, DEFAULT_PRINT_SETTINGS["fia_margin_top_px"]))
+    fia_margin_bottom_px = int(_clamp(form_data.get("fia_margin_bottom_px"), -50, 100, DEFAULT_PRINT_SETTINGS["fia_margin_bottom_px"]))
+    fia_margin_left_px = int(_clamp(form_data.get("fia_margin_left_px"), -100, 100, DEFAULT_PRINT_SETTINGS["fia_margin_left_px"]))
+    fia_margin_right_px = int(_clamp(form_data.get("fia_margin_right_px"), -50, 100, DEFAULT_PRINT_SETTINGS["fia_margin_right_px"]))
+    category_note_font_size = int(_clamp(form_data.get("category_note_font_size"), 6, 20, DEFAULT_PRINT_SETTINGS["category_note_font_size"]))
 
     conn = get_db_connection()
     cursor = conn.cursor()
@@ -8384,14 +6976,18 @@ async def print_settings_save(request: Request):
         UPDATE system_print_settings
         SET row_padding_px = ?, base_font_size_px = ?, header_font_size_px = ?,
             line_height = ?, footer_gap_px = ?, page_side_margin_mm = ?,
-            default_letterhead = ?, patient_box_font_size_px = ?, patient_box_padding_px = ?,
+            default_letterhead = ?, show_printed_on = ?, patient_box_font_size_px = ?, patient_box_padding_px = ?,
             mlt_signature_font_size_px = ?, mlt_details_font_size_px = ?,
+            fia_margin_top_px = ?, fia_margin_bottom_px = ?, fia_margin_left_px = ?, fia_margin_right_px = ?,
+            category_note_font_size = ?,
             updated_at = ?
         WHERE id = 1
     """, (row_padding_px, base_font_size_px, header_font_size_px, line_height,
-          footer_gap_px, page_side_margin_mm, default_letterhead,
+          footer_gap_px, page_side_margin_mm, default_letterhead, show_printed_on,
           patient_box_font_size_px, patient_box_padding_px,
           mlt_signature_font_size_px, mlt_details_font_size_px,
+          fia_margin_top_px, fia_margin_bottom_px, fia_margin_left_px, fia_margin_right_px,
+          category_note_font_size,
           now_colombo().isoformat(timespec="seconds")))
     conn.commit()
     conn.close()
@@ -8412,14 +7008,18 @@ def print_settings_reset(request: Request):
         UPDATE system_print_settings
         SET row_padding_px = ?, base_font_size_px = ?, header_font_size_px = ?,
             line_height = ?, footer_gap_px = ?, page_side_margin_mm = ?,
-            default_letterhead = ?, patient_box_font_size_px = ?, patient_box_padding_px = ?,
+            default_letterhead = ?, show_printed_on = ?, patient_box_font_size_px = ?, patient_box_padding_px = ?,
             mlt_signature_font_size_px = ?, mlt_details_font_size_px = ?,
+            fia_margin_top_px = ?, fia_margin_bottom_px = ?, fia_margin_left_px = ?, fia_margin_right_px = ?,
+            category_note_font_size = ?,
             updated_at = ?
         WHERE id = 1
     """, (d["row_padding_px"], d["base_font_size_px"], d["header_font_size_px"],
           d["line_height"], d["footer_gap_px"], d["page_side_margin_mm"],
-          d["default_letterhead"], d["patient_box_font_size_px"], d["patient_box_padding_px"],
+          d["default_letterhead"], d["show_printed_on"], d["patient_box_font_size_px"], d["patient_box_padding_px"],
           d["mlt_signature_font_size_px"], d["mlt_details_font_size_px"],
+          d["fia_margin_top_px"], d["fia_margin_bottom_px"], d["fia_margin_left_px"], d["fia_margin_right_px"],
+          d["category_note_font_size"],
           now_colombo().isoformat(timespec="seconds")))
     conn.commit()
     conn.close()
@@ -8447,10 +7047,17 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
     conn = get_db_connection()
     cursor = conn.cursor()
 
+    try:
+        cursor.execute("SELECT COALESCE(show_fia_graph, 0) FROM tests WHERE id = ?", (test_id,))
+        _fia_row = cursor.fetchone()
+        show_fia_graph = bool(_fia_row[0]) if _fia_row else False
+    except Exception:
+        show_fia_graph = False
+
     # Base URL for static images (Fixes 404 Not Found error for letterhead & signature)
     base_url_str = str(request.base_url).rstrip("/")
-    letterhead_img_url = f"{base_url_str}/letterhead.png"
-    signature_img_url = f"{base_url_str}/signature.png"
+    letterhead_img_url = f"{base_url_str}/static/letterhead.png"
+    signature_img_url = f"{base_url_str}/static/mlt_signature.png"
 
     # 1. Fetch Patient Details
     cursor.execute("SELECT * FROM patients WHERE id = ?", (patient_id,))
@@ -8500,6 +7107,15 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
     # Keep the existing reference number unchanged when no manual bill was
     # entered; otherwise append it exactly once using the requested slash.
     display_ref_no = f"{ref_no} / {manual_bill_no}" if manual_bill_no else ref_no
+
+    is_cancelled_bill = bool(patient.get("is_cancelled"))
+    cancelled_report_banner_html = """
+    <div style="text-align:center; margin: 4px 0 10px 0;">
+        <span style="display:inline-block; color:#b91c1c; border:2px solid #b91c1c; padding:4px 22px; font-size:16px; font-weight:900; letter-spacing:2px; transform: rotate(-3deg); border-radius:4px;">
+            CANCELLED
+        </span>
+    </div>
+    """ if is_cancelled_bill else ""
 
     def format_report_datetime(value):
         if not value or str(value).strip().lower() == "none":
@@ -8560,7 +7176,7 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
                 if n_key in t_keys and test_row[n_key]:
                     raw_note = str(test_row[n_key])
                     clean_note = html.unescape(raw_note)
-                    test_notes_html = f"<div class='report-test-note'>{clean_note}</div>"
+                    test_notes_html = f"<div class='report-test-note test-category-note interpretation-note'>{clean_note}</div>"
                     break
     except Exception as e:
         pass
@@ -8682,7 +7298,12 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
     total_wbc_value = None
     differential_percentages = {}  # e.g. "neutrophils" -> 62.0
     DIFFERENTIAL_NAMES = ["neutrophils", "lymphocytes", "monocytes", "eosinophils", "basophils"]
-    hba1c_value = None  # captured for the HbA1c chromatogram graph (fix #4 below)
+
+    # Numeric result used to place the pointer on the FIA reference-range
+    # gauge below (when show_fia_graph is on for this test). Captured from
+    # whichever parameter's result is the first to parse as a number -
+    # correct for FIA-graph tests, which are single-parameter (e.g. HbA1c).
+    fia_result_value = None
 
     def _try_float(value):
         try:
@@ -8745,15 +7366,9 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
                             differential_percentages[diff_name] = pct_val
                         break
 
-            # Capture the HbA1c % result for the chromatogram graph
-            # (fix #4 below) - same "read what's already displayed,
-            # never touch the database" approach as the FBC capture above.
-            if "hba1c" in p_name_lower.replace(" ", "") or "a1c" in p_name_lower.replace(" ", ""):
-                a1c_val = _try_float(res)
-                if a1c_val is not None:
-                    hba1c_value = a1c_val
-
             flag,is_abnormal=evaluate_result_flag(res,ref_range)
+            if fia_result_value is None:
+                fia_result_value = _try_float(res)
             result_weight="bold" if is_abnormal else "normal"
             investigation_weight="bold" if int(d.get("is_bold", 0) or 0) else "normal"
             cells = [
@@ -8772,11 +7387,8 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
                 )
             rows_html += "<tr>" + "".join(row_cells) + "</tr>"
     elif main_result_val:
-        if "hba1c" in test_name.upper().replace(" ", "") or "a1c" in test_name.upper().replace(" ", ""):
-            a1c_val = _try_float(main_result_val)
-            if a1c_val is not None:
-                hba1c_value = a1c_val
         flag,is_abnormal=evaluate_result_flag(main_result_val,"")
+        fia_result_value = _try_float(main_result_val)
         weight="bold" if is_abnormal else "normal"
         cells = [
             (html.escape(test_name), align_inv, "normal", "#000"),
@@ -8809,71 +7421,6 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
     except Exception:
         pass
     is_fbc = test_code_val == "FBC" or "FULL BLOOD COUNT" in test_name.upper() or "FBC" in test_name.upper()
-
-    # -----------------------------------------------------------------
-    # FIX #4: Dynamic HbA1c FIA (Fluorescence Immunoassay) result gauge.
-    # A schematic (not a literal instrument trace, since we only ever
-    # have the summary % result, not a raw fluorescence trace) result
-    # gauge: a linear scale with Normal / Prediabetes / Diabetic-range
-    # zone bands and a marker plotted at the patient's actual measured
-    # value - the kind of visual an FIA analyzer/report actually produces
-    # (a single quantitative signal mapped to a result), not a multi-peak
-    # chromatogram. Purely a render-time SVG built from the already-
-    # displayed result - nothing is written to the database, and every
-    # other test's layout is completely untouched.
-    # -----------------------------------------------------------------
-    is_hba1c = (
-        test_code_val == "HBA1C"
-        or "HBA1C" in test_name.upper().replace(" ", "")
-        or "GLYCATED" in test_name.upper()
-    )
-
-    hba1c_fia_graph_svg = ""
-    if is_hba1c and hba1c_value is not None:
-        # Clamp to a sane display range so extreme/typo values can't push
-        # the marker off the scale.
-        a1c = max(3.0, min(hba1c_value, 18.0))
-
-        # Standard ADA reference thresholds for the zone bands.
-        scale_min, scale_max = 4.0, 14.0
-        prediabetes_start, diabetic_start = 5.7, 6.5
-
-        chart_w, chart_h = 260, 110
-        bar_x, bar_y, bar_w, bar_h = 18, 45, 224, 16
-
-        def _x_for(value):
-            v = max(scale_min, min(value, scale_max))
-            return bar_x + (v - scale_min) / (scale_max - scale_min) * bar_w
-
-        normal_end_x = _x_for(prediabetes_start)
-        prediabetes_end_x = _x_for(diabetic_start)
-        marker_x = _x_for(a1c)
-
-        if a1c < prediabetes_start:
-            category, category_color = "Normal", "#2e7d32"
-        elif a1c < diabetic_start:
-            category, category_color = "Prediabetes", "#f39c12"
-        else:
-            category, category_color = "Diabetic range", "#c0392b"
-
-        hba1c_fia_graph_svg = f"""
-        <div class="hba1c-fia-box">
-            <div class="hba1c-fia-title">Fluorescence Immunoassay (FIA)</div>
-            <svg viewBox="0 0 {chart_w} {chart_h}" xmlns="http://www.w3.org/2000/svg" style="width:100%; height:auto;">
-                <rect x="{bar_x:.1f}" y="{bar_y}" width="{normal_end_x - bar_x:.1f}" height="{bar_h}" fill="#2e7d32" opacity="0.75"/>
-                <rect x="{normal_end_x:.1f}" y="{bar_y}" width="{prediabetes_end_x - normal_end_x:.1f}" height="{bar_h}" fill="#f39c12" opacity="0.8"/>
-                <rect x="{prediabetes_end_x:.1f}" y="{bar_y}" width="{bar_x + bar_w - prediabetes_end_x:.1f}" height="{bar_h}" fill="#c0392b" opacity="0.75"/>
-                <rect x="{bar_x}" y="{bar_y}" width="{bar_w}" height="{bar_h}" fill="none" stroke="#333" stroke-width="1"/>
-                <polygon points="{marker_x - 5:.1f},{bar_y - 9} {marker_x + 5:.1f},{bar_y - 9} {marker_x:.1f},{bar_y - 1}" fill="#000"/>
-                <line x1="{marker_x:.1f}" y1="{bar_y}" x2="{marker_x:.1f}" y2="{bar_y + bar_h}" stroke="#000" stroke-width="1.5"/>
-                <text x="{bar_x}" y="{bar_y + bar_h + 11}" font-size="6" fill="#555">{scale_min:.0f}%</text>
-                <text x="{normal_end_x:.1f}" y="{bar_y + bar_h + 11}" font-size="6" fill="#555" text-anchor="middle">{prediabetes_start}%</text>
-                <text x="{prediabetes_end_x:.1f}" y="{bar_y + bar_h + 11}" font-size="6" fill="#555" text-anchor="middle">{diabetic_start}%</text>
-                <text x="{bar_x + bar_w}" y="{bar_y + bar_h + 11}" font-size="6" fill="#555" text-anchor="end">{scale_max:.0f}%</text>
-            </svg>
-            <div class="hba1c-fia-result">HbA1c: <b>{a1c:.1f}%</b> &nbsp; <span style="color:{category_color}; font-weight:bold;">({category})</span></div>
-        </div>
-        """
 
     absolute_diff_html = ""
     if is_fbc and total_wbc_value is not None and differential_percentages:
@@ -8927,44 +7474,85 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
         # separate standalone table.
         rows_html += diff_section_html
 
-    # Results table always renders full-width now - the FIA graph moves
-    # below the table (fix #2), not beside it.
-    results_table_html = f"""
-            <table class="report-table">
-                <thead>
-                    <tr>
-                        {f'<th style="width:{col_widths[0]:.2f}%;text-align:{align_inv};">Investigation</th>' if align_inv != "none" else ""}
-                        {f'<th style="width:{col_widths[1]:.2f}%;text-align:{align_res};">Result</th>' if align_res != "none" else ""}
-                        {f'<th style="width:{col_widths[2]:.2f}%;text-align:{align_flag};">Flag</th>' if align_flag != "none" else ""}
-                        {f'<th style="width:{col_widths[3]:.2f}%;text-align:{align_unit};">Unit</th>' if align_unit != "none" else ""}
-                        {f'<th style="width:{col_widths[4]:.2f}%;text-align:{align_ref};">Reference Range</th>' if align_ref != "none" else ""}
-                    </tr>
-                </thead>
-                <tbody>
-                    {rows_html}
-                </tbody>
-            </table>
-    """
-    results_section_html = results_table_html
+    # Optional FIA graph is test-configurable, never hardcoded to HbA1c.
+    # It renders INLINE, beside the results table itself (not as a
+    # separate block below it) - the table + graph sit side by side as
+    # one row. Notes/comments are not tied to this block and are
+    # rendered normally in their usual place below the table, exactly as
+    # when the FIA graph is off.
+    #
+    # Graph content: a Color-Banded Reference Range Gauge (replaces the
+    # earlier signal/reaction-curve mockup). Bands follow standard HbA1c
+    # interpretation - Green <5.6% (normal), Yellow 5.6-7.0%
+    # (pre-diabetes), Red >10% (diabetes range) - with a pointer marking
+    # the patient's own result. Scale is fixed at 4.0-10.0% so the three
+    # bands stay proportioned and legible at this box's fixed size;
+    # results outside that range clamp the pointer to the nearest edge
+    # (they still land visibly in the green or red band, just at its
+    # outer edge) rather than being drawn off the gauge.
+    fia_graph_only_html = ""
+    if show_fia_graph:
+        # Computed here in plain Python and written as literal inline
+        # pixel values (no calc(), no var(), no position:relative) - see
+        # the long comment on .fia-graph-wrap in the <style> block above
+        # for why the previous CSS-variable/calc() approach silently
+        # failed specifically in print/PDF output. !important on each
+        # guarantees these always win regardless of any other CSS rule.
+        fia_margin_top_final = 28 + print_settings["fia_margin_top_px"]
+        fia_margin_bottom_final = print_settings["fia_margin_bottom_px"]
+        fia_margin_left_final = print_settings["fia_margin_left_px"]
+        fia_margin_right_final = print_settings["fia_margin_right_px"]
+        fia_graph_wrap_style = (
+            f"margin-top: {fia_margin_top_final}px !important; "
+            f"margin-bottom: {fia_margin_bottom_final}px !important; "
+            f"margin-right: {fia_margin_right_final}px !important; "
+            f"position: relative !important; "
+            f"left: {fia_margin_left_final}px !important;"
+        )
 
-    # Section below the results table: for every test other than HbA1c,
-    # this is exactly the same stacked note/description blocks as before.
-    # For HbA1c specifically, the description/comments sit on the left
-    # and the FIA graph sits neatly on the right (fix #2).
-    description_html = (
-        ("<div class='report-note'><b>Note:</b> " + comment_text + "</div>" if comment_text else "")
-        + test_notes_html
-    )
+        GAUGE_MIN, GAUGE_MAX = 4.0, 10.0
+        GAUGE_X0, GAUGE_X1 = 40, 400
+        GREEN_YELLOW_CUT, YELLOW_RED_CUT = 5.6, 7.0
+        BAR_Y, BAR_H = 70, 28
 
-    if is_hba1c and hba1c_fia_graph_svg:
-        below_results_html = f"""
-            <div style="display:flex; gap:14px; align-items:flex-start; margin-top:6px;">
-                <div style="flex:1 1 60%; min-width:0;">{description_html}</div>
-                <div style="flex:1 1 40%; min-width:0;">{hba1c_fia_graph_svg}</div>
-            </div>
+        def _gauge_x(value):
+            v = max(GAUGE_MIN, min(GAUGE_MAX, value))
+            frac = (v - GAUGE_MIN) / (GAUGE_MAX - GAUGE_MIN)
+            return GAUGE_X0 + frac * (GAUGE_X1 - GAUGE_X0)
+
+        green_end_x = _gauge_x(GREEN_YELLOW_CUT)
+        yellow_end_x = _gauge_x(YELLOW_RED_CUT)
+
+        pointer_x = _gauge_x(fia_result_value) if fia_result_value is not None else None
+        result_label = f"{fia_result_value:.1f}%" if fia_result_value is not None else "N/A"
+
+        pointer_svg = ""
+        if pointer_x is not None:
+            pointer_svg = f"""
+                <line x1='{pointer_x:.1f}' y1='26' x2='{pointer_x:.1f}' y2='52' stroke='#111' stroke-width='2'/>
+                <polygon points='{pointer_x-7:.1f},52 {pointer_x+7:.1f},52 {pointer_x:.1f},{BAR_Y}' fill='#111'/>
+            """
+
+        fia_graph_only_html = f"""
+        <div class='fia-graph-wrap' style='{fia_graph_wrap_style}'>
+            <div class='fia-graph-title'>FLUORESCENCE IMMUNOASSAY (FIA) - HbA1c GAUGE</div>
+            <svg viewBox='0 0 420 180' class='fia-graph' role='img' aria-label='HbA1c color-banded reference range gauge'>
+                <text x='210' y='16' font-size='15' font-weight='700' text-anchor='middle'>Result: {result_label}</text>
+                {pointer_svg}
+                <rect x='{GAUGE_X0}' y='{BAR_Y}' width='{green_end_x - GAUGE_X0:.1f}' height='{BAR_H}' fill='#4caf50'/>
+                <rect x='{green_end_x:.1f}' y='{BAR_Y}' width='{yellow_end_x - green_end_x:.1f}' height='{BAR_H}' fill='#ffc107'/>
+                <rect x='{yellow_end_x:.1f}' y='{BAR_Y}' width='{GAUGE_X1 - yellow_end_x:.1f}' height='{BAR_H}' fill='#f44336'/>
+                <rect x='{GAUGE_X0}' y='{BAR_Y}' width='{GAUGE_X1 - GAUGE_X0}' height='{BAR_H}' fill='none' stroke='#111' stroke-width='1.5'/>
+                <line x1='{green_end_x:.1f}' y1='{BAR_Y}' x2='{green_end_x:.1f}' y2='{BAR_Y + BAR_H}' stroke='#111' stroke-width='1'/>
+                <line x1='{yellow_end_x:.1f}' y1='{BAR_Y}' x2='{yellow_end_x:.1f}' y2='{BAR_Y + BAR_H}' stroke='#111' stroke-width='1'/>
+                <text x='{GAUGE_X0}' y='{BAR_Y + BAR_H + 14}' font-size='10' text-anchor='start'>&lt;{GAUGE_MIN:.1f}</text>
+                <text x='{green_end_x:.1f}' y='{BAR_Y + BAR_H + 14}' font-size='10' text-anchor='middle'>{GREEN_YELLOW_CUT:.1f}</text>
+                <text x='{yellow_end_x:.1f}' y='{BAR_Y + BAR_H + 14}' font-size='10' text-anchor='middle'>{YELLOW_RED_CUT:.1f}</text>
+                <text x='{GAUGE_X1}' y='{BAR_Y + BAR_H + 14}' font-size='10' text-anchor='end'>&gt;{GAUGE_MAX:.1f}</text>
+                <text x='210' y='170' font-size='9.5' text-anchor='middle'>Green: Normal &#160;&#160; Yellow: Pre-diabetes &#160;&#160; Red: Diabetes range</text>
+            </svg>
+        </div>
         """
-    else:
-        below_results_html = description_html
 
     barcode_url = f"https://barcode.tec-it.com/barcode.ashx?data={ref_no}&code=Code128&dpi=96&hidehrt=true"
     download_url = str(request.base_url).rstrip("/") + f"/report-download/{patient_id}/{test_id}"
@@ -8998,7 +7586,7 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
     <!DOCTYPE html>
     <html>
     <head>
-        <title>PRIME MEDICAL LABORATORY - Lab Report - {patient_name}</title>
+        <title>MEDISTAR MEDICAL LABORATORY - Lab Report - {patient_name}</title>
         <style>
             /* Print Layout Settings, admin-configurable at /print-settings.
                Every dynamic value in this stylesheet reads from these
@@ -9017,6 +7605,7 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
                 --dynamic-patient-padding: {print_settings['patient_box_padding_px']}px;
                 --dynamic-mlt-signature-font: {print_settings['mlt_signature_font_size_px']}px;
                 --dynamic-mlt-details-font: {print_settings['mlt_details_font_size_px']}px;
+                --dynamic-category-note-font: {print_settings['category_note_font_size']}px;
             }}
             body {{ font-family: Verdana, Geneva, sans-serif !important; font-size: var(--dynamic-font-size); background: #f0f2f5; margin: 0; padding: 20px; color: #000; }}
             .report-page, .report-page * {{ font-family: Verdana, Geneva, sans-serif !important; font-size: var(--dynamic-font-size) !important; }}
@@ -9096,35 +7685,17 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
             .test-title-bar {{ text-align: center; font-weight: bold; font-size: var(--dynamic-header-font-size); margin: 8px 0 5px 0; color: #000; text-transform: uppercase; letter-spacing: 0.5px; }}
 
             .report-table {{ width: 100%; border-collapse: collapse; margin-top: 3px; font-size: var(--dynamic-font-size); table-layout: fixed; }}
-
-            /* HbA1c FIA (Fluorescence Immunoassay) result gauge (fix #4)
-               - sits to the right of the description/comments, below the
-               results table, only when rendering an HbA1c report. */
-            .hba1c-fia-box {{
-                border: 1px solid #cbd5e1;
-                border-radius: 4px;
-                padding: 8px 10px 6px 10px;
-                background: rgba(255,255,255,0.85);
-            }}
-            .hba1c-fia-title {{
-                font-size: 9px;
-                font-weight: bold;
-                color: #0f4c81;
-                text-transform: uppercase;
-                letter-spacing: 0.4px;
-                margin-bottom: 4px;
-                text-align: center;
-            }}
-            .hba1c-fia-result {{
-                text-align: center;
-                font-size: 10px;
-                color: #000;
-                margin-top: 4px;
-            }}
             .report-table th {{ background: none; color: #000; border-top: 1px solid #000; border-bottom: 1px solid #000; padding: var(--dynamic-row-padding) 7px; font-size: var(--dynamic-header-font-size) !important; font-weight: bold; box-sizing: border-box; line-height: var(--dynamic-line-height); }}
             .report-table td {{ box-sizing: border-box; overflow-wrap: anywhere; word-break: normal; line-height: var(--dynamic-line-height); }}
             
-            .report-note, .report-test-note {{ margin-top: 10px; padding: 0; font-size: var(--dynamic-font-size) !important; color: #000; background: transparent; border: none; line-height: 1.4; }}
+            .report-note, .report-test-note, .test-category-note, .interpretation-note {{ margin-top: 10px; padding: 0; font-size: var(--dynamic-category-note-font) !important; color: #000; background: transparent; border: none; line-height: 1.4; }}
+            /* When a FIA gauge is present, the row's height is driven by
+               the (taller) gauge box rather than a typically much
+               shorter single-parameter table, which otherwise leaves an
+               awkward blank gap before the notes/guidelines text below.
+               This tightens the gap specifically in that case only -
+               every other test's note spacing above is untouched. */
+            .fia-inline-row + .report-note, .fia-inline-row + .report-test-note, .fia-inline-row + .test-category-note, .fia-inline-row + .interpretation-note {{ margin-top: -5px; }}
 
             .end-report-text {{ text-align: center; font-size: 7px !important; font-weight: bold; color: #000; margin: 4px 0; letter-spacing: 0.7px; }}
             .section-divider {{ border: none; border-top: 1px solid #999; margin: 5px 0 3px 0; }}
@@ -9138,6 +7709,73 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
                page, exactly where the content naturally ends. This is
                what keeps long reports from overflowing or triggering
                awkward forced page breaks. */
+            /* FIA graph is now rendered INLINE beside the results table
+               itself (not as a separate block below it). .fia-inline-row
+               is only applied when the graph is on for this test - when
+               it's off, .report-table renders exactly as before, full
+               width, completely unaffected. box-sizing:border-box on
+               every box here is what guarantees the table column and the
+               graph box sit cleanly side by side without colliding. */
+            .fia-inline-row {{ 
+                display: flex; 
+                flex-wrap: nowrap; 
+                justify-content: flex-end;
+                gap: 15px; 
+                align-items: flex-start; 
+                box-sizing: border-box; 
+                width: 100%; 
+            }}
+            .fia-table-col {{ 
+                flex: 1 1 auto; 
+                min-width: 0; 
+                box-sizing: border-box; 
+            }}
+            /* Right side: a fixed-width box that hugs the SVG closely.
+               Sized up slightly from the previous standalone version
+               (190px -> 230px) for better legibility now that it sits
+               directly beside the result row instead of underneath a
+               long block of text. align-items:flex-start on
+               .fia-inline-row (above) stops it from being stretched to
+               match the table's full height, so there's no leftover
+               empty white space inside the box. margin-left:auto plus
+               flex-wrap:nowrap/justify-content:flex-end on the row above
+               are three independent guarantees that this box always sits
+               flush against the far-right edge of the row, never
+               wrapping under the table or drifting left.
+
+               NOTE: the admin-configurable top/bottom/left/right offsets
+               are intentionally NOT set here via CSS var()/calc(). That
+               was the actual bug: calc(28px + var(--x)) combined with
+               position:relative + a var()-driven `left` offset is not
+               reliably supported by WeasyPrint (the PDF/print rendering
+               engine used for /report-download and this page's browser
+               print output) - it would resolve fine on-screen in a
+               regular browser tab, but silently fail to apply in the
+               actual printed/PDF output, which is exactly the reported
+               symptom ("not moving the graph box in print mode"). The
+               fix is to compute the final pixel values in Python (see
+               fia_graph_only_html below) and write them as plain,
+               literal inline styles - no calc(), no var(), no
+               position:relative - which every rendering engine
+               (browser screen, browser print, and WeasyPrint) handles
+               identically and reliably. margin-left:auto (for the
+               right-anchor) is the one exception kept here, since it's
+               fixed layout behavior, not an admin-adjustable value. */
+            .fia-graph-wrap {{ 
+                flex: 0 0 230px; 
+                max-width: 230px; 
+                margin-left: auto;
+                box-sizing: border-box; 
+                padding: 6px 8px; 
+                border: 1px solid #222; 
+            }}
+            .fia-graph-title {{ text-align:center; font-size:8.5px !important; font-weight:700; margin-bottom:3px; }}
+            /* SVG itself is untouched (viewBox + width:100% already make
+               it scale cleanly and responsively) - only its wrapper's
+               box model and size were ever adjusted. */
+            .fia-graph {{ width:100%; height:auto; display:block; }}
+            @media print {{ .fia-inline-row {{ break-inside: avoid; page-break-inside: avoid; }} }}
+
             .report-bottom-fixed {{
                 margin-top: var(--dynamic-footer-gap);
                 width: 100%;
@@ -9231,6 +7869,8 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
                 <img src="{barcode_url}" alt="Barcode">
             </div>
 
+            {cancelled_report_banner_html}
+
             <div class="patient-box">
                 <table class="header-table">
                     <colgroup>
@@ -9286,11 +7926,29 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
 
             <div class="test-title-bar">{test_name}</div>
 
-            {results_section_html}
+            <div class="{'fia-inline-row' if show_fia_graph else ''}">
+                <div class="{'fia-table-col' if show_fia_graph else ''}">
+                    <table class="report-table">
+                        <thead>
+                            <tr>
+                                {f'<th style="width:{col_widths[0]:.2f}%;text-align:{align_inv};">Investigation</th>' if align_inv != "none" else ""}
+                                {f'<th style="width:{col_widths[1]:.2f}%;text-align:{align_res};">Result</th>' if align_res != "none" else ""}
+                                {f'<th style="width:{col_widths[2]:.2f}%;text-align:{align_flag};">Flag</th>' if align_flag != "none" else ""}
+                                {f'<th style="width:{col_widths[3]:.2f}%;text-align:{align_unit};">Unit</th>' if align_unit != "none" else ""}
+                                {f'<th style="width:{col_widths[4]:.2f}%;text-align:{align_ref};">Reference Range</th>' if align_ref != "none" else ""}
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {rows_html}
+                        </tbody>
+                    </table>
+                    {absolute_diff_html}
+                </div>
+                {fia_graph_only_html}
+            </div>
 
-            {absolute_diff_html}
-
-            {below_results_html}
+            {("<div class='report-note'><b>Note:</b> " + comment_text + "</div>") if comment_text else ""}
+            {test_notes_html}
             <hr class="section-divider">
             <div class="end-report-text">*** END OF REPORT ***</div>
 
@@ -9303,15 +7961,463 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
                     </div>
                     <div class="sig-wrapper-new">
                         <img src="{signature_img_url}" alt="MLT Signature" class="sig-img-new" onerror="this.style.display='none';">
-                        <b class="mlt-name">W.C.M.A.Fernanado</b>
+                        <b class="mlt-name">S.P.Jananga</b>
                         <span class="mlt-details" style="color: #222;">Medical Laboratory Technologist (MLT)</span>
-                        <span class="mlt-details" style="color: #444;">SLMC No 2866</span>
-                        <div class="printed-on-line">Printed on: {printed_on}</div>
+                        <span class="mlt-details" style="color: #444;">SLMC No 2867</span>
+                        {"<div class=\"printed-on-line\">Printed on: " + printed_on + "</div>" if print_settings.get("show_printed_on", 1) else ""}
                     </div>
                 </div>
             </div>
         </div>
 
+    </body>
+    </html>
+    """
+
+# =================================================================
+# SALES & FINANCIAL ANALYTICS MODULE (new, additive-only feature)
+# =================================================================
+# Reads from the existing patients / patient_assigned_tests / tests /
+# doctors / collecting_centers tables exactly as they already are -
+# no existing table is altered except the new, additive
+# `doctors.commission_rate` column (see init_db() migration above,
+# default 0 so every existing doctor's behavior is unchanged until a
+# rate is actually set). No existing route's logic is touched; this is
+# a brand-new route reached via a new link on the /reports page.
+
+def _sales_analytics_date_range(preset: str, start_date: str, end_date: str):
+    """Resolves the (start_date, end_date) SQL-ready date strings for
+    the chosen preset. Returns (start_date, end_date, resolved_start,
+    resolved_end) where the last two are always concrete dates (used
+    for the on-screen "Date Range" label), while the first two mirror
+    exactly what should be echoed back into the date <input> fields."""
+    today = now_colombo().date()
+    if preset == "today":
+        d = today.isoformat()
+        return d, d, d, d
+    if preset == "this_month":
+        first_of_month = today.replace(day=1).isoformat()
+        d_end = today.isoformat()
+        return first_of_month, d_end, first_of_month, d_end
+    # "custom" (or anything else): use whatever was actually submitted.
+    return start_date, end_date, (start_date or "All Time"), (end_date or "Present")
+
+
+@app.get("/reports/sales-analytics", response_class=HTMLResponse)
+def sales_analytics_page(
+    request: Request,
+    preset: str = "this_month",
+    start_date: str = "",
+    end_date: str = "",
+    doctor: str = "all",
+    center: str = "all",
+    view: str = "table",
+):
+    current_user = get_current_user(request)
+    if not user_has_access(current_user, "reports"):
+        return render_locked_page("Sales & Financial Analytics")
+
+    start_date, end_date, label_start, label_end = _sales_analytics_date_range(preset, start_date, end_date)
+
+    conn = get_db_connection()
+    cursor = conn.cursor()
+
+    # ---- Shared date/doctor/center filters, built safely with
+    # parameterized ? placeholders. The cancellation condition is kept
+    # separate (see where_sql / cancelled_where_sql below) so the exact
+    # same date/doctor/center filters apply consistently whether looking
+    # at active sales or the Cancelled Invoices tab.
+    common_where_sql = ""
+    common_where_params = []
+
+    if start_date and end_date:
+        common_where_sql += " AND date(p.created_at) BETWEEN ? AND ?"
+        common_where_params.extend([start_date, end_date])
+
+    if doctor and doctor != "all":
+        common_where_sql += " AND p.doctor = ?"
+        common_where_params.append(doctor)
+
+    if center and center != "all":
+        common_where_sql += " AND COALESCE(p.center, p.collecting_center) = ?"
+        common_where_params.append(center)
+
+    # CRITICAL: this one clause feeds all three "active" queries below
+    # (detailed sales rows, doctor-wise summary, center-wise summary), so
+    # excluding cancelled bills here automatically keeps every revenue
+    # total across this whole page accurate - a cancelled bill is never
+    # double-excluded or missed in one view but not another.
+    where_sql = "WHERE (p.is_cancelled IS NULL OR p.is_cancelled = 0)" + common_where_sql
+    where_params = list(common_where_params)
+
+    # Mirror image of where_sql: same date/doctor/center filters, but only
+    # the cancelled bills - powers the dedicated Cancelled Invoices tab.
+    cancelled_where_sql = "WHERE p.is_cancelled = 1" + common_where_sql
+    cancelled_where_params = list(common_where_params)
+
+    # ---- Dropdown option sources ----
+    cursor.execute("SELECT code, name FROM doctors ORDER BY name")
+    doctor_options_rows = cursor.fetchall()
+
+    cursor.execute("""
+        SELECT DISTINCT COALESCE(p.center, p.collecting_center) as c
+        FROM patients p
+        WHERE COALESCE(p.center, p.collecting_center) IS NOT NULL
+        UNION
+        SELECT center_name FROM collecting_centers WHERE center_name IS NOT NULL
+        ORDER BY c
+    """)
+    center_options_rows = [r["c"] for r in cursor.fetchall() if r["c"]]
+
+    # ---- Detailed sales rows (one row per patient, tests combined) ----
+    sales_rows = []
+    grand_total = 0.0
+    try:
+        cursor.execute(f"""
+            SELECT p.id as patient_id, p.title, p.name, p.created_at, p.manual_bill_no,
+                   p.doctor as doctor_code, COALESCE(d.name, p.doctor, 'Not Specified') as doctor_name,
+                   COALESCE(p.center, p.collecting_center, 'Main Branch') as center_name,
+                   GROUP_CONCAT(COALESCE(NULLIF(t.test_code, ''), t.test_name), ', ') as tests_performed,
+                   SUM(COALESCE(t.price, 0)) as amount
+            FROM patients p
+            JOIN patient_assigned_tests pat ON pat.patient_id = p.id
+            JOIN tests t ON t.id = pat.test_id
+            LEFT JOIN doctors d ON d.code = p.doctor
+            {where_sql}
+            GROUP BY p.id
+            ORDER BY p.id DESC
+        """, where_params)
+        sales_rows = cursor.fetchall()
+        grand_total = sum((r["amount"] or 0) for r in sales_rows)
+    except Exception as e:
+        sales_rows = []
+        sales_error = str(e)
+    else:
+        sales_error = ""
+
+    # ---- Doctor-wise summary ----
+    doctor_summary_rows = []
+    try:
+        cursor.execute(f"""
+            SELECT p.doctor as doctor_code, COALESCE(d.name, p.doctor, 'Not Specified') as doctor_name,
+                   COUNT(DISTINCT p.id) as patient_count,
+                   SUM(COALESCE(t.price, 0)) as revenue,
+                   COALESCE(d.commission_rate, 0) as commission_rate
+            FROM patients p
+            JOIN patient_assigned_tests pat ON pat.patient_id = p.id
+            JOIN tests t ON t.id = pat.test_id
+            LEFT JOIN doctors d ON d.code = p.doctor
+            {where_sql}
+            GROUP BY p.doctor
+            ORDER BY revenue DESC
+        """, where_params)
+        doctor_summary_rows = cursor.fetchall()
+    except Exception:
+        doctor_summary_rows = []
+
+    # ---- Center-wise summary ----
+    center_summary_rows = []
+    try:
+        cursor.execute(f"""
+            SELECT COALESCE(p.center, p.collecting_center, 'Main Branch') as center_name,
+                   COUNT(DISTINCT p.id) as patient_count,
+                   COUNT(pat.id) as tests_dispatched,
+                   SUM(COALESCE(t.price, 0)) as billing
+            FROM patients p
+            JOIN patient_assigned_tests pat ON pat.patient_id = p.id
+            JOIN tests t ON t.id = pat.test_id
+            {where_sql}
+            GROUP BY center_name
+            ORDER BY billing DESC
+        """, where_params)
+        center_summary_rows = cursor.fetchall()
+    except Exception:
+        center_summary_rows = []
+
+    # ---- Cancelled bills (dedicated audit tab) ----
+    cancelled_rows = []
+    try:
+        cursor.execute(f"""
+            SELECT p.id as patient_id, p.title, p.name, p.created_at, p.manual_bill_no,
+                   p.doctor as doctor_code, COALESCE(d.name, p.doctor, 'Not Specified') as doctor_name,
+                   COALESCE(p.center, p.collecting_center, 'Main Branch') as center_name,
+                   SUM(COALESCE(t.price, 0)) as amount
+            FROM patients p
+            LEFT JOIN patient_assigned_tests pat ON pat.patient_id = p.id
+            LEFT JOIN tests t ON t.id = pat.test_id
+            LEFT JOIN doctors d ON d.code = p.doctor
+            {cancelled_where_sql}
+            GROUP BY p.id
+            ORDER BY p.id DESC
+        """, cancelled_where_params)
+        cancelled_rows = cursor.fetchall()
+    except Exception:
+        cancelled_rows = []
+    cancelled_count = len(cancelled_rows)
+    cancelled_total = sum((r["amount"] or 0) for r in cancelled_rows)
+
+    conn.close()
+
+    # ---- Build option HTML ----
+    doctor_opts_html = '<option value="all">All Doctors</option>' + "".join(
+        f'<option value="{d["code"]}" {"selected" if doctor == d["code"] else ""}>{d["name"]} ({d["code"]})</option>'
+        for d in doctor_options_rows
+    )
+    center_opts_html = '<option value="all">All Centers</option>' + "".join(
+        f'<option value="{html.escape(c)}" {"selected" if center == c else ""}>{html.escape(c)}</option>'
+        for c in center_options_rows
+    )
+
+    # ---- Build the active view's table ----
+    if view == "doctor":
+        table_title = "Doctor-wise Performance & Commission Summary"
+        table_header_html = "<th>Doctor</th><th>Code</th><th style='text-align:center;'>Patients</th><th style='text-align:right;'>Revenue (LKR)</th><th style='text-align:center;'>Commission %</th><th style='text-align:right;'>Commission (LKR)</th>"
+        body_rows = ""
+        total_revenue = 0.0
+        total_commission = 0.0
+        for r in doctor_summary_rows:
+            revenue = r["revenue"] or 0
+            rate = r["commission_rate"] or 0
+            commission = revenue * (rate / 100.0)
+            total_revenue += revenue
+            total_commission += commission
+            body_rows += f"""
+            <tr>
+                <td style="padding:8px 10px; border-bottom:1px solid var(--border-color); font-weight:bold;">{html.escape(r['doctor_name'] or 'Not Specified')}</td>
+                <td style="padding:8px 10px; border-bottom:1px solid var(--border-color);">{html.escape(r['doctor_code'] or '-')}</td>
+                <td style="padding:8px 10px; border-bottom:1px solid var(--border-color); text-align:center;">{r['patient_count']}</td>
+                <td style="padding:8px 10px; border-bottom:1px solid var(--border-color); text-align:right;">{revenue:,.2f}</td>
+                <td style="padding:8px 10px; border-bottom:1px solid var(--border-color); text-align:center;">{rate:.1f}%</td>
+                <td style="padding:8px 10px; border-bottom:1px solid var(--border-color); text-align:right;">{commission:,.2f}</td>
+            </tr>
+            """
+        if not body_rows:
+            body_rows = '<tr><td colspan="6" style="padding:20px; text-align:center; color: var(--text-muted);">No data for the selected filters.</td></tr>'
+        footer_html = f"""
+        <tr style="font-weight:bold; background: rgba(15,76,129,0.06);">
+            <td colspan="3" style="padding:10px; text-align:right;">TOTAL</td>
+            <td style="padding:10px; text-align:right;">{total_revenue:,.2f}</td>
+            <td></td>
+            <td style="padding:10px; text-align:right;">{total_commission:,.2f}</td>
+        </tr>
+        """
+
+    elif view == "center":
+        table_title = "Center-wise Dispatch & Billing Summary"
+        table_header_html = "<th>Center</th><th style='text-align:center;'>Patients</th><th style='text-align:center;'>Tests Dispatched</th><th style='text-align:right;'>Total Billing (LKR)</th>"
+        body_rows = ""
+        total_billing = 0.0
+        for r in center_summary_rows:
+            billing = r["billing"] or 0
+            total_billing += billing
+            body_rows += f"""
+            <tr>
+                <td style="padding:8px 10px; border-bottom:1px solid var(--border-color); font-weight:bold;">{html.escape(r['center_name'] or 'Main Branch')}</td>
+                <td style="padding:8px 10px; border-bottom:1px solid var(--border-color); text-align:center;">{r['patient_count']}</td>
+                <td style="padding:8px 10px; border-bottom:1px solid var(--border-color); text-align:center;">{r['tests_dispatched']}</td>
+                <td style="padding:8px 10px; border-bottom:1px solid var(--border-color); text-align:right;">{billing:,.2f}</td>
+            </tr>
+            """
+        if not body_rows:
+            body_rows = '<tr><td colspan="4" style="padding:20px; text-align:center; color: var(--text-muted);">No data for the selected filters.</td></tr>'
+        footer_html = f"""
+        <tr style="font-weight:bold; background: rgba(15,76,129,0.06);">
+            <td colspan="3" style="padding:10px; text-align:right;">TOTAL BILLING (LKR)</td>
+            <td style="padding:10px; text-align:right;">{total_billing:,.2f}</td>
+        </tr>
+        """
+
+    elif view == "cancelled":
+        table_title = "Cancelled Invoices (Audit)"
+        table_header_html = "<th>Date / Time</th><th>Invoice / Lab No</th><th>Patient Name</th><th>Doctor Name</th><th>Collecting Center</th><th style='text-align:right;'>Cancelled Bill Amount (LKR)</th>"
+        body_rows = ""
+        for r in cancelled_rows:
+            ref_no = f"Med-{r['patient_id']:04d}"
+            display_ref_no = f"{ref_no} / {r['manual_bill_no']}" if r["manual_bill_no"] else ref_no
+            date_str = str(r["created_at"] or "")
+            patient_name = f"{r['title'] or ''} {r['name'] or ''}".strip()
+            body_rows += f"""
+            <tr>
+                <td style="padding:8px 10px; border-bottom:1px solid var(--border-color);">{html.escape(date_str)}</td>
+                <td style="padding:8px 10px; border-bottom:1px solid var(--border-color);">{display_ref_no}</td>
+                <td style="padding:8px 10px; border-bottom:1px solid var(--border-color); font-weight:bold;">{html.escape(patient_name)}</td>
+                <td style="padding:8px 10px; border-bottom:1px solid var(--border-color);">{html.escape(r['doctor_name'] or 'Not Specified')}</td>
+                <td style="padding:8px 10px; border-bottom:1px solid var(--border-color);">{html.escape(r['center_name'] or 'Main Branch')}</td>
+                <td style="padding:8px 10px; border-bottom:1px solid var(--border-color); text-align:right; color:#c0392b; font-weight:bold;">{(r['amount'] or 0):,.2f}</td>
+            </tr>
+            """
+        if not body_rows:
+            body_rows = '<tr><td colspan="6" style="padding:20px; text-align:center; color: var(--text-muted);">No cancelled bills for the selected filters.</td></tr>'
+        footer_html = f"""
+        <tr style="font-weight:bold; background: rgba(192,57,43,0.06);">
+            <td colspan="5" style="padding:10px; text-align:right;">TOTAL CANCELLED (LKR)</td>
+            <td style="padding:10px; text-align:right; color:#c0392b;">{cancelled_total:,.2f}</td>
+        </tr>
+        """
+
+    else:
+        view = "table"
+        table_title = "Detailed Sales Data"
+        table_header_html = "<th>Date</th><th>Invoice/Lab No</th><th>Patient Name</th><th>Test(s) Performed</th><th>Doctor</th><th>Center</th><th style='text-align:right;'>Amount (LKR)</th>"
+        body_rows = ""
+        for r in sales_rows:
+            ref_no = f"Med-{r['patient_id']:04d}"
+            display_ref_no = f"{ref_no} / {r['manual_bill_no']}" if r["manual_bill_no"] else ref_no
+            date_str = str(r["created_at"] or "").split(" ")[0]
+            patient_name = f"{r['title'] or ''} {r['name'] or ''}".strip()
+            body_rows += f"""
+            <tr>
+                <td style="padding:8px 10px; border-bottom:1px solid var(--border-color);">{date_str}</td>
+                <td style="padding:8px 10px; border-bottom:1px solid var(--border-color);">{display_ref_no}</td>
+                <td style="padding:8px 10px; border-bottom:1px solid var(--border-color); font-weight:bold;">{html.escape(patient_name)}</td>
+                <td style="padding:8px 10px; border-bottom:1px solid var(--border-color);">{html.escape(r['tests_performed'] or '')}</td>
+                <td style="padding:8px 10px; border-bottom:1px solid var(--border-color);">{html.escape(r['doctor_name'] or 'Not Specified')}</td>
+                <td style="padding:8px 10px; border-bottom:1px solid var(--border-color);">{html.escape(r['center_name'] or 'Main Branch')}</td>
+                <td style="padding:8px 10px; border-bottom:1px solid var(--border-color); text-align:right;">{(r['amount'] or 0):,.2f}</td>
+            </tr>
+            """
+        if not body_rows:
+            body_rows = f'<tr><td colspan="7" style="padding:20px; text-align:center; color: var(--text-muted);">{"Error: " + html.escape(sales_error) if sales_error else "No matching sales records for the selected filters."}</td></tr>'
+        footer_html = f"""
+        <tr style="font-weight:bold; background: rgba(15,76,129,0.06);">
+            <td colspan="6" style="padding:10px; text-align:right;">TOTAL AMOUNT (LKR)</td>
+            <td style="padding:10px; text-align:right;">{grand_total:,.2f}</td>
+        </tr>
+        """
+
+    def _view_link(v):
+        return f"/reports/sales-analytics?preset={preset}&start_date={start_date}&end_date={end_date}&doctor={doctor}&center={center}&view={v}"
+
+    return f"""
+    <!DOCTYPE html>
+    <html lang="en">
+    <head>
+        <title>Sales & Financial Analytics - MEDISTAR MEDICAL LABORATORY</title>
+        <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+        <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+        <style>
+            :root {{
+                --bg-color: #f4f7fb; --header-bg: #0f4c81; --card-bg: #ffffff;
+                --text-main: #1e293b; --text-muted: #64748b; --border-color: #cbd5e1; --btn-color: #0f4c81;
+            }}
+            body {{ font-family: Arial, sans-serif; background: var(--bg-color); color: var(--text-main); margin: 0; padding: 0; }}
+            .header {{ background: var(--header-bg); color: white; padding: 15px 30px; display: flex; justify-content: space-between; align-items: center; box-shadow: 0 2px 5px rgba(0,0,0,0.1); }}
+            .header h2 {{ margin: 0; font-size: 19px; }}
+            .container {{ padding: 30px; max-width: 1300px; margin: auto; }}
+            .btn-secondary {{ background: #64748b; color: white; border: none; padding: 9px 16px; border-radius: 5px; font-weight: bold; cursor: pointer; text-decoration: none; font-size: 13px; }}
+            .btn-primary {{ background: var(--btn-color); color: white; border: none; padding: 9px 20px; border-radius: 5px; font-weight: bold; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; gap: 8px; font-size: 13px; }}
+            .filter-box {{ background: var(--card-bg); padding: 20px; border-radius: 10px; box-shadow: 0 2px 8px rgba(0,0,0,0.05); border: 1px solid var(--border-color); margin-bottom: 18px; display: flex; gap: 14px; flex-wrap: wrap; align-items: flex-end; }}
+            .filter-group {{ display: flex; flex-direction: column; gap: 5px; }}
+            .filter-group label {{ font-size: 12px; font-weight: bold; color: var(--text-muted); }}
+            .filter-group input, .filter-group select {{ padding: 8px 12px; border: 1px solid var(--border-color); border-radius: 5px; background: var(--card-bg); color: var(--text-main); outline: none; }}
+            .tabs {{ display: flex; gap: 8px; margin-bottom: 18px; }}
+            .tab-link {{ padding: 9px 18px; border-radius: 20px; text-decoration: none; font-size: 13px; font-weight: bold; background: #e2e8f0; color: #334155; }}
+            .tab-link.active {{ background: var(--header-bg); color: white; }}
+            .tab-link.cancelled-tab.active {{ background: #c0392b; }}
+            .summary-cards {{ display: flex; gap: 16px; margin-bottom: 18px; }}
+            .summary-card {{ background: var(--card-bg); border: 1px solid var(--border-color); border-left: 4px solid #c0392b; border-radius: 10px; padding: 16px 20px; box-shadow: 0 2px 8px rgba(0,0,0,0.05); min-width: 220px; }}
+            .summary-card-label {{ font-size: 12px; font-weight: bold; color: var(--text-muted); text-transform: uppercase; margin-bottom: 6px; }}
+            .summary-card-value {{ font-size: 24px; font-weight: bold; color: var(--text-main); }}
+            .report-card {{ background: var(--card-bg); padding: 25px; border-radius: 10px; box-shadow: 0 2px 8px rgba(0,0,0,0.05); border: 1px solid var(--border-color); }}
+            .report-header {{ display: flex; justify-content: space-between; align-items: center; margin-bottom: 18px; border-bottom: 2px solid var(--border-color); padding-bottom: 12px; }}
+            table {{ width: 100%; border-collapse: collapse; font-size: 13px; }}
+            th {{ padding: 10px; font-size: 12.5px; color: white; background: var(--header-bg); text-align: left; }}
+            @media print {{
+                .no-print {{ display: none !important; }}
+                body {{ background: white; color: black; }}
+                .report-card {{ border: none; box-shadow: none; padding: 0; }}
+            }}
+        </style>
+    </head>
+    <body>
+        <div class="header no-print">
+            <h2><i class="fa-solid fa-sack-dollar"></i> Sales & Financial Analytics</h2>
+            <a href="/reports" class="btn-secondary">&larr; Back to Reports</a>
+        </div>
+
+        <div class="container">
+            <form method="GET" action="/reports/sales-analytics" class="filter-box no-print">
+                <div class="filter-group">
+                    <label>Date Preset</label>
+                    <select name="preset" onchange="this.form.submit()">
+                        <option value="today" {"selected" if preset == "today" else ""}>Today</option>
+                        <option value="this_month" {"selected" if preset == "this_month" else ""}>This Month</option>
+                        <option value="custom" {"selected" if preset == "custom" else ""}>Custom Range</option>
+                    </select>
+                </div>
+                <div class="filter-group">
+                    <label>Start Date</label>
+                    <input type="date" name="start_date" value="{start_date}">
+                </div>
+                <div class="filter-group">
+                    <label>End Date</label>
+                    <input type="date" name="end_date" value="{end_date}">
+                </div>
+                <div class="filter-group">
+                    <label>Doctor</label>
+                    <select name="doctor">{doctor_opts_html}</select>
+                </div>
+                <div class="filter-group">
+                    <label>Collecting Center</label>
+                    <select name="center">{center_opts_html}</select>
+                </div>
+                <input type="hidden" name="view" value="{view}">
+                <div class="filter-group">
+                    <button type="submit" class="btn-primary">Apply Filter</button>
+                </div>
+                <div class="filter-group" style="margin-left:auto; flex-direction:row; gap:8px;">
+                    <button type="button" onclick="window.print()" class="btn-primary" style="background:#27ae60;">🖨️ Print</button>
+                    <button type="button" onclick="exportSalesTableToExcel()" class="btn-primary" style="background:#1d7a46;">📊 Export to Excel</button>
+                </div>
+            </form>
+
+            <div class="tabs no-print">
+                <a href="{_view_link('table')}" class="tab-link {'active' if view == 'table' else ''}">📋 Sales Table</a>
+                <a href="{_view_link('doctor')}" class="tab-link {'active' if view == 'doctor' else ''}">👨‍⚕️ Doctor-wise Summary</a>
+                <a href="{_view_link('center')}" class="tab-link {'active' if view == 'center' else ''}">🏥 Center-wise Summary</a>
+                <a href="{_view_link('cancelled')}" class="tab-link cancelled-tab {'active' if view == 'cancelled' else ''}">🚫 Cancelled Invoices</a>
+            </div>
+
+            {f'''
+            <div class="summary-cards no-print">
+                <div class="summary-card">
+                    <div class="summary-card-label">Total Cancelled Bills</div>
+                    <div class="summary-card-value">{cancelled_count}</div>
+                </div>
+                <div class="summary-card">
+                    <div class="summary-card-label">Total Cancelled Revenue Value</div>
+                    <div class="summary-card-value" style="color:#c0392b;">LKR {cancelled_total:,.2f}</div>
+                </div>
+            </div>
+            ''' if view == 'cancelled' else ''}
+
+            <div class="report-card">
+                <div class="report-header">
+                    <div>
+                        <h3 style="margin:0; font-size:17px;">{table_title}</h3>
+                        <p style="margin:4px 0 0 0; font-size:12px; color: var(--text-muted);">Date Range: {label_start} to {label_end}</p>
+                    </div>
+                    <span style="font-size:12px; font-weight:bold; color: var(--text-muted);">MEDISTAR MEDICAL LABORATORY</span>
+                </div>
+
+                <table id="exportTable">
+                    <thead><tr>{table_header_html}</tr></thead>
+                    <tbody>
+                        {body_rows}
+                        {footer_html}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <script>
+            function exportSalesTableToExcel() {{
+                const table = document.getElementById('exportTable');
+                const wb = XLSX.utils.table_to_book(table, {{ sheet: "Report" }});
+                const stamp = new Date().toISOString().slice(0, 10);
+                XLSX.writeFile(wb, "Sales_Report_" + stamp + ".xlsx");
+            }}
+        </script>
     </body>
     </html>
     """
