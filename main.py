@@ -7057,7 +7057,7 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
     # Base URL for static images (Fixes 404 Not Found error for letterhead & signature)
     base_url_str = str(request.base_url).rstrip("/")
     letterhead_img_url = f"{base_url_str}/letterhead.png"
-    signature_img_url = f"{base_url_str}/mlt_signature.png"
+    signature_img_url = f"{base_url_str}/signature.png"
 
     # 1. Fetch Patient Details
     cursor.execute("SELECT * FROM patients WHERE id = ?", (patient_id,))
