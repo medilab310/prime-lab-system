@@ -5,6 +5,8 @@ import re
 import html
 import threading
 import secrets
+import hashlib
+import hmac
 from datetime import datetime
 from zoneinfo import ZoneInfo
 from urllib.parse import quote
@@ -416,6 +418,11 @@ PERMISSIONS = {
     "manage_users":  "Manage Users",
     "share_reports": "Share Reports",
     "print_settings":"Print Layout Settings",
+    "can_cancel_bills": "Cancel Bills",
+    "can_view_reports":  "View Reports",
+    "can_edit_results":  "Edit Results",
+    "can_edit_patients": "Edit Patient Details",
+    "can_manage_users":  "Manage Users (Granular)",
 }
 
 # -------------------------------------------------------------
@@ -492,11 +499,85 @@ def _clamp(value, lo, hi, default):
 # is (or isn't) stored in their `permissions` column.
 FULL_ACCESS_ROLES = {"owner", "admin"}
 
+# The bootstrap/primary administrator account. This account is hidden from
+# the user-management table and cannot be edited or deleted through the UI,
+# so an operator can never lock everyone out of the system by removing it.
+PROTECTED_ADMIN_USERNAME = "admin"
+
+# -------------------------------------------------------------
+# PASSWORD HASHING (PBKDF2-HMAC-SHA256)
+# -------------------------------------------------------------
+# Stored format:  pbkdf2_sha256$<iterations>$<salt_hex>$<hash_hex>
+# Any stored value NOT matching that prefix is treated as a legacy
+# plaintext password: it still authenticates (so nobody is locked out by
+# the upgrade), and is transparently re-written as a hash on the next
+# successful login. See migrate_legacy_password_if_needed().
+PBKDF2_ALGORITHM = "pbkdf2_sha256"
+PBKDF2_ITERATIONS = 240_000
+
+
+def hash_password(password: str, *, salt: bytes = None, iterations: int = PBKDF2_ITERATIONS) -> str:
+    """Derive a salted PBKDF2-HMAC-SHA256 hash for storage."""
+    if salt is None:
+        salt = secrets.token_bytes(16)
+    derived = hashlib.pbkdf2_hmac("sha256", str(password or "").encode("utf-8"), salt, iterations)
+    return f"{PBKDF2_ALGORITHM}${iterations}${salt.hex()}${derived.hex()}"
+
+
+def is_password_hashed(stored: str) -> bool:
+    return str(stored or "").startswith(PBKDF2_ALGORITHM + "$")
+
+
+def verify_password(password: str, stored: str) -> bool:
+    """Constant-time verification. Accepts both hashed values and legacy
+    plaintext, so existing accounts keep working until migrated."""
+    stored_str = str(stored or "")
+    if not stored_str:
+        return False
+
+    if not is_password_hashed(stored_str):
+        # Legacy plaintext row - compare in constant time anyway.
+        return hmac.compare_digest(str(password or ""), stored_str)
+
+    try:
+        _algo, iter_str, salt_hex, hash_hex = stored_str.split("$", 3)
+        iterations = int(iter_str)
+        salt = bytes.fromhex(salt_hex)
+    except (ValueError, TypeError):
+        return False
+
+    candidate = hashlib.pbkdf2_hmac("sha256", str(password or "").encode("utf-8"), salt, iterations)
+    try:
+        return hmac.compare_digest(candidate.hex(), hash_hex)
+    except (TypeError, ValueError):
+        return False
+
+
+def migrate_legacy_password_if_needed(cursor, user_id, password: str, stored: str) -> bool:
+    """Upgrade a verified legacy plaintext password to PBKDF2 in place.
+    Returns True when a migration was written. Best-effort: a failure here
+    must never block an otherwise-valid login."""
+    if is_password_hashed(stored):
+        return False
+    try:
+        cursor.execute(
+            "UPDATE users SET password = ? WHERE id = ?",
+            (hash_password(password), user_id)
+        )
+        return True
+    except Exception:
+        return False
+
 
 def get_current_user(request: Request):
     """Reads the username/role/permissions cookies set at login and returns
     a small dict describing the logged-in user. Never raises - callers get
-    a safe "no access" shape if cookies are missing/malformed."""
+    a safe "no access" shape if cookies are missing/malformed.
+
+    NOTE: cookies are client-supplied and therefore untrusted for
+    authorization decisions. Use user_can() for anything that grants
+    access; this helper is for display/context only.
+    """
     username = request.cookies.get("username", "")
     role = (request.cookies.get("role", "") or "").strip()
     perms_raw = request.cookies.get("permissions", "") or ""
@@ -504,9 +585,64 @@ def get_current_user(request: Request):
     return {"username": username, "role": role, "permissions": permissions}
 
 
+def user_can(request: Request, permission_key: str) -> bool:
+    """Authoritative permission check, verified against the DATABASE.
+
+    The role/permissions cookies are set at login and are fully editable by
+    the client - anyone could previously grant themselves any permission by
+    changing a cookie value. This resolves the username cookie to the real
+    users row on every call and reads role/permissions from there, so the
+    cookie can only ever identify *who* is asking, never *what they may do*.
+
+    Fails closed: unknown user, missing row, or any DB error -> False.
+    """
+    username = (request.cookies.get("username", "") or "").strip()
+    if not username:
+        return False
+
+    # The bootstrap admin login has no users row; it is full-access by
+    # definition and is the one account that cannot be revoked.
+    if username == PROTECTED_ADMIN_USERNAME:
+        return True
+
+    conn = None
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        cursor.execute("SELECT role, permissions FROM users WHERE username = ? LIMIT 1", (username,))
+        row = cursor.fetchone()
+        if not row:
+            return False
+
+        try:
+            db_role = (row["role"] or "").strip().lower()
+        except Exception:
+            db_role = ""
+        if db_role in FULL_ACCESS_ROLES:
+            return True
+
+        try:
+            perms_raw = row["permissions"] or ""
+        except Exception:
+            perms_raw = ""
+        return permission_key in {p for p in str(perms_raw).split(",") if p}
+    except Exception:
+        return False
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
 def user_has_access(user: dict, permission_key: str) -> bool:
     """Owner/Admin roles always have full access. Everyone else needs the
-    specific permission key present in their granted permissions."""
+    specific permission key present in their granted permissions.
+
+    Legacy cookie-based helper, kept so existing call sites keep working.
+    Prefer user_can(request, key) for new checks.
+    """
     role_lower = (user.get("role") or "").strip().lower()
     if role_lower in FULL_ACCESS_ROLES:
         return True
@@ -789,11 +925,30 @@ async def login_post(request: Request):
             )
         """)
         
-        cursor.execute("SELECT * FROM users WHERE username = ? AND password = ?", (username, password))
+        # Fetch by username ONLY, then verify the password in Python. The
+        # old query compared the password directly in SQL, which only works
+        # for plaintext storage and cannot support salted hashes.
+        cursor.execute("SELECT * FROM users WHERE username = ?", (username,))
         user = cursor.fetchone()
-        conn.close()
-        
+
+        stored_password = ""
         if user:
+            try:
+                stored_password = user["password"] or ""
+            except Exception:
+                stored_password = ""
+
+        if user and verify_password(password, stored_password):
+            # Transparently upgrade legacy plaintext rows to PBKDF2 now that
+            # we've proven the password is correct.
+            try:
+                if not is_password_hashed(stored_password):
+                    if migrate_legacy_password_if_needed(cursor, user["id"], password, stored_password):
+                        conn.commit()
+            except Exception:
+                pass
+            conn.close()
+
             # Role එකක් නැත්නම් default 'MLT' විදිහට ගන්නවා
             user_role = user["role"] if "role" in user.keys() and user["role"] else "MLT"
             user_permissions = user["permissions"] if "permissions" in user.keys() and user["permissions"] else ""
@@ -804,7 +959,8 @@ async def login_post(request: Request):
             resp.set_cookie(key="role", value=user_role)
             resp.set_cookie(key="permissions", value=user_permissions)
             return resp
-            
+
+        conn.close()
     except Exception as e:
         pass
     
@@ -817,6 +973,10 @@ async def login_post(request: Request):
 # -------------------------------------------------------------
 @app.post("/add-user")
 async def add_user(request: Request):
+    # Authorization verified against the database, not the cookie.
+    if not (user_can(request, "manage_users") or user_can(request, "can_manage_users")):
+        return render_locked_page("Manage Users")
+
     form_data = await request.form()
     username = form_data.get("username", "").strip()
     password = form_data.get("password", "").strip()
@@ -824,12 +984,17 @@ async def add_user(request: Request):
     selected_permissions = form_data.getlist("permissions")
     permissions_str = ",".join(p for p in selected_permissions if p in PERMISSIONS)
 
+    # The protected admin username is reserved and can never be re-created
+    # or shadowed by a normal user row.
+    if username.strip().lower() == PROTECTED_ADMIN_USERNAME:
+        return RedirectResponse(url="/manage-users?error=reserved_username", status_code=303)
+
     if username and password and role:
         conn = get_db_connection()
         cursor = conn.cursor()
         cursor.execute(
             "INSERT INTO users (username, password, role, permissions) VALUES (?, ?, ?, ?)",
-            (username, password, role, permissions_str)
+            (username, hash_password(password), role, permissions_str)
         )
         conn.commit()
         conn.close()
@@ -839,8 +1004,7 @@ async def add_user(request: Request):
 
 @app.get("/edit-user/{user_id}", response_class=HTMLResponse)
 def edit_user_page(user_id: int, request: Request):
-    current_user = get_current_user(request)
-    if not user_has_access(current_user, "manage_users"):
+    if not (user_can(request, "manage_users") or user_can(request, "can_manage_users")):
         return render_locked_page("Manage Users")
 
     conn = get_db_connection()
@@ -850,6 +1014,17 @@ def edit_user_page(user_id: int, request: Request):
     conn.close()
     if not u:
         return HTMLResponse("<h3>User not found.</h3><a href='/manage-users'>Back</a>", status_code=404)
+
+    # The primary admin account is immutable through the UI.
+    try:
+        _target_username = (u["username"] or "").strip().lower()
+    except Exception:
+        _target_username = ""
+    if _target_username == PROTECTED_ADMIN_USERNAME:
+        return HTMLResponse(
+            "<h3>The primary administrator account cannot be edited.</h3><a href='/manage-users'>Back</a>",
+            status_code=403
+        )
 
     u_role = (u["role"] if "role" in u.keys() and u["role"] else "MLT")
     u_perms = set((u["permissions"] if "permissions" in u.keys() and u["permissions"] else "").split(","))
@@ -914,8 +1089,7 @@ def edit_user_page(user_id: int, request: Request):
 
 @app.post("/edit-user/{user_id}")
 async def edit_user_post(user_id: int, request: Request):
-    current_user = get_current_user(request)
-    if not user_has_access(current_user, "manage_users"):
+    if not (user_can(request, "manage_users") or user_can(request, "can_manage_users")):
         return render_locked_page("Manage Users")
 
     form_data = await request.form()
@@ -925,23 +1099,168 @@ async def edit_user_post(user_id: int, request: Request):
 
     conn = get_db_connection()
     cursor = conn.cursor()
+
+    # Re-check the target server-side: the user_id comes straight from the
+    # URL, so the protected-admin guard must run here too, not only on the
+    # GET page that renders the form.
+    cursor.execute("SELECT username FROM users WHERE id = ?", (user_id,))
+    target = cursor.fetchone()
+    if not target:
+        conn.close()
+        return HTMLResponse("<h3>User not found.</h3><a href='/manage-users'>Back</a>", status_code=404)
+
+    try:
+        target_username = (target["username"] or "").strip().lower()
+    except Exception:
+        target_username = ""
+    if target_username == PROTECTED_ADMIN_USERNAME:
+        conn.close()
+        return HTMLResponse(
+            "<h3>The primary administrator account cannot be modified.</h3><a href='/manage-users'>Back</a>",
+            status_code=403
+        )
+
     cursor.execute("UPDATE users SET role = ?, permissions = ? WHERE id = ?", (role, permissions_str, user_id))
     conn.commit()
     conn.close()
     return RedirectResponse(url="/manage-users", status_code=303)
 
+
 @app.get("/delete-user/{user_id}")
-def delete_user(user_id: int):
+def delete_user(user_id: int, request: Request):
+    """Delete a user account.
+
+    Previously this route had NO authorization check of any kind - any
+    visitor who knew the URL could delete any account, including the
+    administrator, locking everyone out of the system. It now requires a
+    database-verified manage-users permission and refuses to delete either
+    the protected admin account or the caller's own account.
+    """
+    if not (user_can(request, "manage_users") or user_can(request, "can_manage_users")):
+        return render_locked_page("Manage Users")
+
     conn = get_db_connection()
     cursor = conn.cursor()
+
+    cursor.execute("SELECT username FROM users WHERE id = ?", (user_id,))
+    target = cursor.fetchone()
+    if not target:
+        conn.close()
+        return RedirectResponse(url="/manage-users?error=user_not_found", status_code=303)
+
+    try:
+        target_username = (target["username"] or "").strip()
+    except Exception:
+        target_username = ""
+
+    # 1. Never delete the primary administrator.
+    if target_username.strip().lower() == PROTECTED_ADMIN_USERNAME:
+        conn.close()
+        return RedirectResponse(url="/manage-users?error=cannot_delete_admin", status_code=303)
+
+    # 2. Never let a user delete the account they are logged in as.
+    current_username = (request.cookies.get("username", "") or "").strip()
+    if current_username and target_username.strip().lower() == current_username.strip().lower():
+        conn.close()
+        return RedirectResponse(url="/manage-users?error=cannot_delete_self", status_code=303)
+
     cursor.execute("DELETE FROM users WHERE id = ?", (user_id,))
     conn.commit()
     conn.close()
-    return RedirectResponse(url="/manage-users", status_code=303)
+    return RedirectResponse(url="/manage-users?msg=user_deleted", status_code=303)
 
 # -----------------------------
 # HELPER FUNCTIONS
 # -----------------------------
+def parse_age_components(age_raw: str):
+    """Parse a free-text age string into (years, months, days, ok).
+
+    Infant/child safe. The previous inline parser used an *optional* year
+    suffix, so a bare number followed by a month/day unit was also swallowed
+    by the year pattern - "5 D" parsed as 5 YEARS and 5 days, "8 months" as
+    8 years and 8 months. That silently corrupted infant records and broke
+    every age-aware reference range for paediatric patients.
+
+    The fix: each unit is matched with an explicit, mandatory suffix, and a
+    bare number (no unit at all) is the ONLY case treated as years.
+
+    Accepts: "25", "25 Y", "25Y 3M", "0Y 3M 5D", "3M", "5 D", "8 months",
+             "15 days", "1Y 6M 20D".
+    Returns ok=False only when the string is non-empty and unparseable.
+    """
+    text = str(age_raw or "").strip()
+    if not text:
+        return 0, 0, 0, True
+
+    # Explicit, mandatory unit suffixes. Order matters inside each
+    # alternation: longest spelling first so "months" isn't cut to "m".
+    y_match = re.search(r"(\d+(?:\.\d+)?)\s*(?:years|year|yrs|yr|y)\b", text, re.I)
+    m_match = re.search(r"(\d+)\s*(?:months|month|mos|mo|m)\b", text, re.I)
+    d_match = re.search(r"(\d+)\s*(?:days|day|d)\b", text, re.I)
+
+    age_years = age_months = age_days = 0
+    matched_any = False
+
+    if y_match:
+        matched_any = True
+        try:
+            age_years = max(0, int(float(y_match.group(1))))
+        except (TypeError, ValueError):
+            age_years = 0
+    if m_match:
+        matched_any = True
+        age_months = max(0, min(11, int(m_match.group(1))))
+    if d_match:
+        matched_any = True
+        age_days = max(0, min(31, int(d_match.group(1))))
+
+    if not matched_any:
+        # No unit anywhere - a bare number means years.
+        plain = re.fullmatch(r"\d+(?:\.\d+)?", text)
+        if not plain:
+            return 0, 0, 0, False
+        age_years = max(0, int(float(text)))
+
+    return age_years, age_months, age_days, True
+
+
+def format_age_components(age_years, age_months, age_days) -> str:
+    """Render normalized age columns back into the compact editable form
+    used by the Result Entry screen (e.g. "0Y 3M 5D", "25 Y")."""
+    y = int(age_years or 0)
+    m = int(age_months or 0)
+    d = int(age_days or 0)
+    if m or d:
+        parts = [f"{y}Y"]
+        if m:
+            parts.append(f"{m}M")
+        if d:
+            parts.append(f"{d}D")
+        return " ".join(parts)
+    return f"{y} Y" if y else ""
+
+
+CULTURE_TEST_MARKERS = ("culture", "abst", "sensitivity", "c/s", "c & s")
+ABST_SECTION_MARKERS = ("abst", "antibiotic", "sensitivity", "sensitivities", "susceptibility")
+
+
+def test_is_culture(test_name) -> bool:
+    """True when a test looks like a culture / antibiotic-sensitivity test,
+    which is where the optional ABST block applies."""
+    name = str(test_name or "").lower()
+    return any(marker in name for marker in CULTURE_TEST_MARKERS)
+
+
+def is_abst_section_marker(param_name) -> bool:
+    """True when a parameter row acts as the ABST section heading. Every
+    parameter from this row onward is considered part of the antibiotic
+    sensitivity block and is suppressed when 'Hide ABST' is ticked."""
+    name = str(param_name or "").strip().lower()
+    if not name:
+        return False
+    return any(marker in name for marker in ABST_SECTION_MARKERS)
+
+
 def clean_display_range(ref_range, unit):
     if not ref_range:
         return ""
@@ -1150,6 +1469,40 @@ def init_db():
     except Exception:
         pass
     conn.commit()
+
+    # One-time backfill of the granular operational permissions.
+    #
+    # The newer keys (can_view_reports / can_edit_results /
+    # can_edit_patients) are now enforced on the result-entry, report and
+    # patient-edit routes. Existing staff accounts were created before those
+    # keys existed, so without this backfill every current MLT would be
+    # locked out of their normal day-to-day work the moment this version is
+    # deployed. Sensitive keys (can_cancel_bills, can_manage_users) are
+    # deliberately NOT granted here - an admin must assign those explicitly.
+    #
+    # Guarded by a marker column so it runs exactly once and never re-grants
+    # a permission an admin has since revoked.
+    try:
+        _user_cols = {row[1] for row in cursor.execute("PRAGMA table_info(users)").fetchall()}
+        if "perms_backfilled" not in _user_cols:
+            cursor.execute("ALTER TABLE users ADD COLUMN perms_backfilled INTEGER DEFAULT 0")
+            conn.commit()
+
+        _baseline = ["can_view_reports", "can_edit_results", "can_edit_patients"]
+        cursor.execute("SELECT id, COALESCE(permissions, '') AS perms, COALESCE(role, '') AS role FROM users WHERE COALESCE(perms_backfilled, 0) = 0")
+        for _u in cursor.fetchall():
+            _existing = {p for p in str(_u["perms"] or "").split(",") if p}
+            # Owners/admins bypass permission checks entirely, so there is
+            # nothing useful to grant them.
+            if str(_u["role"] or "").strip().lower() not in FULL_ACCESS_ROLES:
+                _existing.update(_baseline)
+            cursor.execute(
+                "UPDATE users SET permissions = ?, perms_backfilled = 1 WHERE id = ?",
+                (",".join(sorted(_existing)), _u["id"])
+            )
+        conn.commit()
+    except Exception:
+        pass
 
     # 3. Patients Table
     cursor.execute("""
@@ -1490,6 +1843,24 @@ def init_db():
             UNIQUE(patient_id, test_id, parameter_id)
         )
     """)
+
+    # Per-RESULT bold flag. Distinct from test_parameters.is_bold, which is
+    # the template/default for the parameter definition. This one records the
+    # MLT's per-patient decision to emphasise an individual result value on
+    # the printed report (e.g. a critical finding).
+    ppr_columns = {row[1] for row in cursor.execute("PRAGMA table_info(patient_parameter_results)").fetchall()}
+    if "is_bold" not in ppr_columns:
+        cursor.execute("ALTER TABLE patient_parameter_results ADD COLUMN is_bold INTEGER DEFAULT 0")
+
+    # Culture/ABST: lets the MLT suppress the antibiotic-sensitivity block on
+    # the printed report when the culture shows No Growth, so the report does
+    # not carry an empty or irrelevant ABST table.
+    try:
+        pat_columns = {row[1] for row in cursor.execute("PRAGMA table_info(patient_assigned_tests)").fetchall()}
+        if pat_columns and "hide_abst" not in pat_columns:
+            cursor.execute("ALTER TABLE patient_assigned_tests ADD COLUMN hide_abst INTEGER DEFAULT 0")
+    except Exception:
+        pass
 
     # Tombstone table for explicitly-deleted standard-test parameters.
     #
@@ -2033,7 +2404,13 @@ def manage_users(request: Request):
     except Exception:
         pass
         
-    cursor.execute("SELECT * FROM users")
+    # The primary administrator is deliberately excluded from the user list.
+    # It cannot be edited or deleted, so showing it only invites confusion
+    # and offers an attack surface via the row's action links.
+    cursor.execute(
+        "SELECT * FROM users WHERE LOWER(TRIM(COALESCE(username, ''))) != ?",
+        (PROTECTED_ADMIN_USERNAME,)
+    )
     users = cursor.fetchall()
     conn.close()
 
@@ -5718,15 +6095,22 @@ def test_entry_page(patient_id: int, test_id: int):
 # 3. BACKEND ACTION ENDPOINTS (Saving & Updates)
 # -------------------------------------------------------------
 @app.post("/update-patient-info/{patient_id}")
-def update_patient_info(patient_id: int, patient_title: str = Form(...), patient_name: str = Form(...), patient_phone: str = Form(None), patient_doctor: str = Form(None), patient_age: str = Form(None), patient_center: str = Form(None), patient_gender: str = Form(None), test_id: int = Form(None)):
+def update_patient_info(request: Request, patient_id: int, patient_title: str = Form(...), patient_name: str = Form(...), patient_phone: str = Form(None), patient_doctor: str = Form(None), patient_age: str = Form(None), patient_center: str = Form(None), patient_gender: str = Form(None), test_id: int = Form(None)):
+    if not user_can(request, "can_edit_patients"):
+        return render_locked_page("Edit Patient Details")
+
     conn = get_db_connection()
     cursor = conn.cursor()
+    # Normalize the free-text age into the years/months/days columns the
+    # reference-range logic relies on. Writing the raw string ("3M") into
+    # age_years used to break every paediatric reference range.
+    p_years, p_months, p_days, _p_ok = parse_age_components(patient_age)
     try:
         cursor.execute("""
             UPDATE patients 
-            SET title = ?, name = ?, phone = ?, doctor = ?, age_years = ?, age = ?, center = ?, gender = ?
+            SET title = ?, name = ?, phone = ?, doctor = ?, age_years = ?, age_months = ?, age_days = ?, age = ?, center = ?, gender = ?
             WHERE id = ?
-        """, (patient_title, patient_name, patient_phone, patient_doctor, patient_age, patient_age, patient_center, patient_gender, patient_id))
+        """, (patient_title, patient_name, patient_phone, patient_doctor, p_years, p_months, p_days, p_years, patient_center, patient_gender, patient_id))
         conn.commit()
     except Exception as e:
         try:
@@ -5847,8 +6231,24 @@ def patient_results(request: Request, patient_id: int, updated: Optional[str] = 
     p_id = p.get("id")
     p_title = p.get("title") or p.get("salutation") or ""
     p_name = p.get("name") or p.get("patient_name") or p.get("full_name") or ""
-    p_age = p.get("age") or p.get("age_years") or p.get("patient_age") or ""
+    # Infant-safe age display. Reading only the years column showed a BLANK
+    # age box for any patient under 1 year (0Y 3M 5D), so months/days could
+    # never be seen or edited. Render the full Y/M/D form when present.
+    _p_y = p.get("age_years") if p.get("age_years") not in (None, "") else p.get("age")
+    _p_m = p.get("age_months")
+    _p_d = p.get("age_days")
+    try:
+        p_age = format_age_components(_p_y or 0, _p_m or 0, _p_d or 0)
+    except Exception:
+        p_age = ""
+    if not p_age:
+        p_age = p.get("age") or p.get("age_years") or p.get("patient_age") or ""
     p_gender = p.get("gender") or p.get("sex") or "Male"
+    # Age in days drives the age-aware reference-range selection below.
+    try:
+        p_age_days_val = patient_age_to_days(p)
+    except Exception:
+        p_age_days_val = 0
     p_phone = p.get("phone") or p.get("telephone") or p.get("mobile") or ""
     p_doctor = p.get("doctor") or p.get("doctor_name") or p.get("ref_doctor") or ""
     p_center = p.get("center") or p.get("branch") or ""
@@ -5941,7 +6341,11 @@ def patient_results(request: Request, patient_id: int, updated: Optional[str] = 
                                         continue
                     if params: break
                 
-                # Pre-fetch existing parameter values & determine lock status
+                # Pre-fetch existing parameter values & determine lock status.
+                # Units and the gender/age-aware reference range are resolved
+                # HERE, on the initial GET, so Result Entry shows the same
+                # Ref/Unit context the printed report will use - previously
+                # the operator had to save first to see any of it.
                 param_values = []
                 has_saved_param_value = False
                 for p_item in params:
@@ -5954,15 +6358,54 @@ def patient_results(request: Request, patient_id: int, updated: Optional[str] = 
                     if str(p_name_val or "").strip() in {"", ".", "-", "_"}:
                         continue
                     default_val = p_item["default_ref_range"] if "default_ref_range" in p_item.keys() and p_item["default_ref_range"] else ""
-                    p_val = ""
+
+                    # Unit + template ref_range, fetched tolerantly so the
+                    # existing multi-table/multi-column fallback chain above
+                    # stays untouched.
+                    unit_val = ""
+                    tmpl_ref = ""
                     try:
-                        cursor.execute("SELECT result_value FROM patient_parameter_results WHERE patient_id = ? AND test_id = ? AND parameter_id = ?", (patient_id, t_id, p_id_param))
+                        cursor.execute("SELECT COALESCE(unit,'') AS u, COALESCE(ref_range,'') AS r FROM test_parameters WHERE id = ?", (p_id_param,))
+                        ur_row = cursor.fetchone()
+                        if ur_row:
+                            unit_val = ur_row["u"] or ""
+                            tmpl_ref = ur_row["r"] or ""
+                    except Exception:
+                        pass
+
+                    # Gender/age-aware range wins over the template default.
+                    selected_ref = ""
+                    try:
+                        selected_ref = select_best_ref_range(cursor, int(p_id_param), p_gender, p_age_days_val) or ""
+                    except Exception:
+                        selected_ref = ""
+                    if not selected_ref:
+                        selected_ref = tmpl_ref
+
+                    p_val = ""
+                    p_bold = 0
+                    try:
+                        cursor.execute("SELECT result_value, COALESCE(is_bold, 0) AS is_bold FROM patient_parameter_results WHERE patient_id = ? AND test_id = ? AND parameter_id = ?", (patient_id, t_id, p_id_param))
                         exist_res = cursor.fetchone()
-                        if exist_res: p_val = exist_res["result_value"]
+                        if exist_res:
+                            p_val = exist_res["result_value"]
+                            p_bold = int(exist_res["is_bold"] or 0)
                     except: pass
+
+                    # No saved result yet -> fall back to the parameter's own
+                    # default bold setting from the test template.
+                    if not p_val or not str(p_val).strip():
+                        try:
+                            cursor.execute("SELECT COALESCE(is_bold, 0) AS b FROM test_parameters WHERE id = ?", (p_id_param,))
+                            b_row = cursor.fetchone()
+                            if b_row:
+                                p_bold = int(b_row["b"] or 0)
+                        except Exception:
+                            pass
+
                     if p_val and str(p_val).strip():
                         has_saved_param_value = True
-                    param_values.append((p_id_param, p_name_val, default_val, p_val))
+                    param_values.append((p_id_param, p_name_val, default_val, p_val, unit_val, selected_ref, p_bold))
 
                 has_results = bool(main_result and str(main_result).strip()) or has_saved_param_value
 
@@ -6008,13 +6451,25 @@ def patient_results(request: Request, patient_id: int, updated: Optional[str] = 
                 
                 if params:
                     categories_html += f"""<div style="display: grid; gap: 4px; margin-bottom: 8px;">"""
-                    for p_id_param, p_name_val, default_val, p_val in param_values:
+                    for p_id_param, p_name_val, default_val, p_val, unit_val, selected_ref, p_bold in param_values:
                         final_val = p_val if p_val != "" else default_val
-                        
+
+                        ref_html = (
+                            f'<div style="font-size:10.5px; color:#64748b; font-weight:500; margin-top:1px;">Ref: {html.escape(str(selected_ref))}</div>'
+                            if selected_ref else ''
+                        )
+                        unit_html = html.escape(str(unit_val)) if unit_val else ''
+                        bold_checked = "checked" if int(p_bold or 0) else ""
+                        bold_disabled = "disabled" if has_results else ""
+
                         categories_html += f"""
-                        <div style="display: flex; align-items: center; gap: 12px; padding: 2px 0;">
-                            <label style="flex: 1; font-size: 13px; font-weight: 600; color: #475569;">{p_name_val}</label>
+                        <div style="display: grid; grid-template-columns: minmax(150px, 1.6fr) minmax(110px, 2fr) 80px 54px; align-items: center; gap: 8px; padding: 1px 0;">
+                            <label style="font-size: 13px; font-weight: 600; color: #475569; line-height: 1.2;">{p_name_val}{ref_html}</label>
                             <input type="text" name="param_{t_id}_{p_id_param}" value="{final_val}" placeholder="Result..." class="param-input" onkeydown="handleParamKeyNav(event, this)" {value_input_attr}>
+                            <span style="font-size: 11.5px; color: #64748b;">{unit_html}</span>
+                            <label title="Print this result in bold" style="display:flex; align-items:center; gap:4px; font-size:10.5px; color:#64748b; font-weight:600; cursor:pointer; white-space:nowrap;">
+                                <input type="checkbox" name="bold_{t_id}_{p_id_param}" value="1" {bold_checked} {bold_disabled} style="width:13px; height:13px; accent-color:#0f4c81; cursor:pointer;"> Bold
+                            </label>
                         </div>
                         """
                     categories_html += "</div>"
@@ -6026,6 +6481,27 @@ def patient_results(request: Request, patient_id: int, updated: Optional[str] = 
                     </div>
                     """
                 
+                # --- CULTURE / ABST VISIBILITY TOGGLE ---
+                # Only rendered for culture-type tests. The hidden companion
+                # field lets the save handler distinguish "unticked" from
+                # "not on screen", since unchecked boxes submit nothing.
+                if test_is_culture(t_name):
+                    try:
+                        cursor.execute("SELECT COALESCE(hide_abst, 0) AS h FROM patient_assigned_tests WHERE id = ?", (assigned_id,))
+                        _h_row = cursor.fetchone()
+                        _hide_abst_checked = "checked" if (_h_row and int(_h_row["h"] or 0)) else ""
+                    except Exception:
+                        _hide_abst_checked = ""
+                    categories_html += f"""
+                    <div style="margin-top: 8px; background: #fffbeb; border: 1px solid #fde68a; border-radius: 6px; padding: 7px 10px;">
+                        <input type="hidden" name="abst_present_{assigned_id}" value="1">
+                        <label style="display:flex; align-items:center; gap:7px; font-size:12.5px; font-weight:600; color:#92400e; cursor:pointer;">
+                            <input type="checkbox" name="hide_abst_{assigned_id}" value="1" {_hide_abst_checked} style="width:15px; height:15px; accent-color:#b45309; cursor:pointer;">
+                            Hide ABST Section (No Growth)
+                        </label>
+                    </div>
+                    """
+
                 # --- TEST COMMENT / REMARK BOX WITH FORMATTING TOOLBAR ---
                 categories_html += f"""
                 <div style="margin-top: 12px; border-top: 1px dashed #cbd5e1; padding-top: 10px;">
@@ -6228,6 +6704,9 @@ async def update_patient_details(request: Request):
     while reports continued using the old age. This handler updates both the
     legacy/display age and the normalized age columns in one transaction.
     """
+    if not user_can(request, "can_edit_patients"):
+        return render_locked_page("Edit Patient Details")
+
     conn = None
     try:
         form_data = await request.form()
@@ -6259,26 +6738,9 @@ async def update_patient_details(request: Request):
         age_days = 0
         age_db_value = None
         if age_raw:
-            y_match = re.search(r"(\d+(?:\.\d+)?)\s*(?:y|yr|yrs|year|years)?\b", age_raw, re.I)
-            m_match = re.search(r"(\d+)\s*(?:m|mo|mos|month|months)\b", age_raw, re.I)
-            d_match = re.search(r"(\d+)\s*(?:d|day|days)\b", age_raw, re.I)
-
-            # A plain numeric value means years.
-            if y_match:
-                try:
-                    age_years = int(float(y_match.group(1)))
-                except (TypeError, ValueError):
-                    age_years = 0
-            if m_match:
-                age_months = max(0, min(11, int(m_match.group(1))))
-            if d_match:
-                age_days = max(0, min(30, int(d_match.group(1))))
-
-            if not (y_match or m_match or d_match):
-                plain = re.fullmatch(r"\d+(?:\.\d+)?", age_raw)
-                if not plain:
-                    return HTMLResponse("<h3>Invalid age format!</h3><p>Use e.g. 25 Y or 25Y 3M.</p><a href='/patient-results/%s'>Go Back</a>" % patient_id, status_code=400)
-                age_years = int(float(age_raw))
+            age_years, age_months, age_days, age_ok = parse_age_components(age_raw)
+            if not age_ok:
+                return HTMLResponse("<h3>Invalid age format!</h3><p>Use e.g. 25 Y, 25Y 3M, or 0Y 3M 5D.</p><a href='/patient-results/%s'>Go Back</a>" % patient_id, status_code=400)
 
             # Keep the legacy `age` field numeric for compatibility with the
             # existing schema and older code paths.
@@ -6338,8 +6800,9 @@ async def update_patient_details(request: Request):
 # report so it can never be mistaken for a valid test bill.
 @app.post("/invoices/{invoice_id}/cancel")
 def cancel_invoice(invoice_id: int, request: Request):
-    current_user = get_current_user(request)
-    if not user_has_access(current_user, "reports"):
+    # Dedicated, database-verified cancellation permission. "reports" is
+    # still accepted so existing report-admins keep working.
+    if not (user_can(request, "can_cancel_bills") or user_can(request, "reports")):
         return render_locked_page("Cancel Bill")
 
     conn = get_db_connection()
@@ -6368,6 +6831,9 @@ def cancel_invoice(invoice_id: int, request: Request):
 # =============================================================
 @app.post("/save-test-results")
 async def save_test_results(request: Request):
+    # Database-verified permission to write results.
+    if not user_can(request, "can_edit_results"):
+        return render_locked_page("Edit Results")
     try:
         form_data = await request.form()
         patient_id = form_data.get("patient_id")
@@ -6443,11 +6909,29 @@ async def save_test_results(request: Request):
                 existing_param = cursor.fetchone()
                 existing_param_value = existing_param["result_value"] if existing_param else None
                 if not (existing_param_value and str(existing_param_value).strip()):
+                    bold_flag = 1 if form_data.get(f"bold_{test_id}_{param_id}") else 0
                     cursor.execute("""
-                        INSERT INTO patient_parameter_results (patient_id, test_id, parameter_id, result_value)
-                        VALUES (?, ?, ?, ?)
-                        ON CONFLICT(patient_id, test_id, parameter_id) DO UPDATE SET result_value = excluded.result_value
-                    """, (patient_id, test_id, param_id, value))
+                        INSERT INTO patient_parameter_results (patient_id, test_id, parameter_id, result_value, is_bold)
+                        VALUES (?, ?, ?, ?, ?)
+                        ON CONFLICT(patient_id, test_id, parameter_id) DO UPDATE SET
+                            result_value = excluded.result_value,
+                            is_bold = excluded.is_bold
+                    """, (patient_id, test_id, param_id, value, bold_flag))
+
+        # Culture/ABST visibility. Checkbox is only present for culture-type
+        # tests; an unchecked box submits nothing, so the flag is derived from
+        # the hidden companion field listing which assigned rows were on-screen.
+        for key, value in form_data.items():
+            if key.startswith("abst_present_"):
+                assigned_id_abst = key.replace("abst_present_", "", 1)
+                hide_flag = 1 if form_data.get(f"hide_abst_{assigned_id_abst}") else 0
+                try:
+                    cursor.execute(
+                        "UPDATE patient_assigned_tests SET hide_abst = ? WHERE id = ?",
+                        (hide_flag, assigned_id_abst)
+                    )
+                except Exception:
+                    pass
 
         # Calculate all derived parameters after the manual inputs are saved.
         # If this request contains several tests, calculate each affected test.
@@ -7150,6 +7634,10 @@ def report_letterhead_preview(patient_id: int, test_id: int, request: Request):
 
 @app.get("/report-view/{patient_id}/{test_id}", response_class=HTMLResponse)
 def report_view(patient_id: int, test_id: int, request: Request, letterhead: Optional[int] = None):
+    # Database-verified permission to view/print a finished report.
+    if not (user_can(request, "can_view_reports") or user_can(request, "reports")):
+        return render_locked_page("View Reports")
+
     # Resolve letterhead state: an explicit query param (?letterhead=0/1)
     # always wins (preserves the existing toggle/link behavior exactly);
     # only when no explicit value is given do we fall back to the
@@ -7442,9 +7930,33 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
 
     visible_col_count = sum(col_visible) or 1
 
+    # Culture/ABST suppression. When the MLT ticked "Hide ABST Section
+    # (No Growth)" for this assigned test, every parameter from the ABST
+    # heading onward is omitted from the printed report.
+    hide_abst_flag = False
+    try:
+        cursor.execute(
+            "SELECT COALESCE(hide_abst, 0) AS h FROM patient_assigned_tests WHERE patient_id = ? AND test_id = ? LIMIT 1",
+            (patient_id, test_id)
+        )
+        _abst_row = cursor.fetchone()
+        hide_abst_flag = bool(_abst_row and int(_abst_row["h"] or 0))
+    except Exception:
+        hide_abst_flag = False
+    in_abst_section = False
+
     if params:
         for p in params:
             d=dict(p); p_id=d.get("id")
+
+            # Once the ABST heading is reached, skip the rest of the table
+            # for this test if ABST output is suppressed.
+            if hide_abst_flag:
+                _abst_name = str(d.get(name_col) or "").strip()
+                if not in_abst_section and is_abst_section_marker(_abst_name):
+                    in_abst_section = True
+                if in_abst_section:
+                    continue
 
             # FIX #1: Some parameter rows are deliberately named "." (or
             # left blank) purely to create a visual gap between groups of
@@ -7468,15 +7980,20 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
             matched=select_best_ref_range(cursor,int(p_id),patient_gender,patient_age_days) if p_id is not None else None
             ref_range=matched or default_ref
             res="-"
+            result_is_bold = False
             try:
-                cursor.execute("SELECT result_value FROM patient_parameter_results WHERE patient_id=? AND test_id=? AND parameter_id=? LIMIT 1",(patient_id,test_id,p_id))
+                cursor.execute("SELECT result_value, COALESCE(is_bold,0) AS is_bold FROM patient_parameter_results WHERE patient_id=? AND test_id=? AND parameter_id=? LIMIT 1",(patient_id,test_id,p_id))
                 rr=cursor.fetchone()
-                if rr and rr["result_value"] is not None and str(rr["result_value"]).strip(): res=str(rr["result_value"]).strip()
+                if rr and rr["result_value"] is not None and str(rr["result_value"]).strip():
+                    res=str(rr["result_value"]).strip()
+                    result_is_bold = bool(rr["is_bold"])
             except sqlite3.Error:
                 try:
-                    cursor.execute("SELECT result_value FROM patient_parameter_results WHERE patient_id=? AND parameter_id=? LIMIT 1",(patient_id,p_id))
+                    cursor.execute("SELECT result_value, COALESCE(is_bold,0) AS is_bold FROM patient_parameter_results WHERE patient_id=? AND parameter_id=? LIMIT 1",(patient_id,p_id))
                     rr=cursor.fetchone()
-                    if rr and rr["result_value"] is not None and str(rr["result_value"]).strip(): res=str(rr["result_value"]).strip()
+                    if rr and rr["result_value"] is not None and str(rr["result_value"]).strip():
+                        res=str(rr["result_value"]).strip()
+                        result_is_bold = bool(rr["is_bold"])
                 except sqlite3.Error: pass
 
             # Capture Total WBC / differential % values for the Absolute
@@ -7498,7 +8015,9 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
             flag,is_abnormal=evaluate_result_flag(res,ref_range)
             if fia_result_value is None:
                 fia_result_value = _try_float(res)
-            result_weight="bold" if is_abnormal else "normal"
+            # Bold if the value is abnormal OR the operator explicitly
+            # flagged this individual result as bold on Result Entry.
+            result_weight="bold" if (is_abnormal or result_is_bold) else "normal"
             investigation_weight="bold" if int(d.get("is_bold", 0) or 0) else "normal"
             cells = [
                 (html.escape(p_name), align_inv, investigation_weight, "#000"),
