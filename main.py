@@ -2907,7 +2907,7 @@ def _render_cancel_bills_tab(conn, cursor, search, msg):
     for r in rows:
         p_id = r["patient_id"]
         p_name = f"{(r['title'] or '').strip()} {(r['name'] or '').strip()}".strip()
-        ref_no = f"Med-{p_id:04d}"
+        ref_no = f"Pri-{p_id:04d}"
         manual_bill_no = str(r["manual_bill_no"] or "").strip()
         display_ref_no = f"{ref_no} / {manual_bill_no}" if manual_bill_no else ref_no
         date_str = str(r["created_at"] or "N/A")
@@ -4217,7 +4217,6 @@ def manage_tests(request: Request, dept: str = ""):
         <div class="container">
             <div class="top-actions">
                 <a href="/dashboard" class="back-link" style="margin-bottom:0;">← Back to Dashboard</a>
-                <a href="/load-standard-templates" class="template-btn" onclick="return confirm('Load standard Sri Lankan lab tests (FBC, LFT, Lipid, UFR, etc.)?');">⚡ Load Standard Lab Templates</a>
             </div>
             
             <h2 style="margin-top:15px;">Test Categories List</h2>
@@ -4608,131 +4607,14 @@ def calculate_and_save_derived_results(cursor, patient_id, test_id):
 
 
 # -----------------------------
-# LOAD STANDARD LAB TEMPLATES ROUTE
+# LOAD STANDARD LAB TEMPLATES ROUTE  -- DEPRECATED / DISABLED
 # -----------------------------
+# The "Load Standard Lab Templates" button was removed from Manage Tests;
+# tests are now added manually. This route is intentionally kept ONLY so
+# old bookmarks / cached pages do not hit a 404. It performs NO database
+# writes and simply redirects back to the Manage Tests page.
 @app.get("/load-standard-templates")
 def load_standard_templates():
-    conn = get_db_connection()
-    cursor = conn.cursor()
-
-    # Safety checks to ensure all columns exist in 'tests' table
-    try:
-        cursor.execute("ALTER TABLE tests ADD COLUMN notes TEXT")
-        conn.commit()
-    except sqlite3.OperationalError:
-        pass
-
-    try:
-        cursor.execute("ALTER TABLE tests ADD COLUMN col_alignments TEXT")
-        conn.commit()
-    except sqlite3.OperationalError:
-        pass
-
-    try:
-        cursor.execute("ALTER TABLE tests ADD COLUMN test_code TEXT")
-        conn.commit()
-    except sqlite3.OperationalError:
-        pass
-
-    # Ensure columns exist in 'test_parameters' table
-    try:
-        cursor.execute("ALTER TABLE test_parameters ADD COLUMN default_result TEXT")
-        cursor.execute("ALTER TABLE test_parameters ADD COLUMN input_type TEXT DEFAULT 'numeric'")
-        conn.commit()
-    except sqlite3.OperationalError:
-        pass
-
-    standards = [
-        {
-            "code": "FBC", "name": "FULL BLOOD COUNT (FBC)", "price": 1200.0, "dept": "Hematology", "specimen": "Blood (EDTA)",
-            "params": [
-                ("White Blood Cell (WBC)", "10^3/uL", "4.0 - 11.0", "numeric", ""),
-                ("Red Blood Cell (RBC)", "10^6/uL", "4.5 - 5.5", "numeric", ""),
-                ("Hemoglobin (Hb)", "g/dL", "13.0 - 17.0", "numeric", ""),
-                ("Hematocrit (PCV)", "%", "40.0 - 50.0", "numeric", ""),
-                ("Platelets", "10^3/uL", "150 - 450", "numeric", ""),
-                ("Neutrophils", "%", "40 - 75", "numeric", ""),
-                ("Lymphocytes", "%", "20 - 45", "numeric", ""),
-                ("Eosinophils", "%", "1 - 6", "numeric", ""),
-                ("Monocytes", "%", "2 - 10", "numeric", "")
-            ]
-        },
-        {
-            "code": "LIPID", "name": "LIPID PROFILE", "price": 2500.0, "dept": "Biochemistry", "specimen": "Blood (Serum)",
-            "params": [
-                ("Total Cholesterol", "mg/dL", "< 200", "numeric", ""),
-                ("Triglycerides", "mg/dL", "< 150", "numeric", ""),
-                ("HDL Cholesterol", "mg/dL", "> 40", "numeric", ""),
-                ("LDL Cholesterol", "mg/dL", "< 100", "numeric", ""),
-                ("VLDL Cholesterol", "mg/dL", "2 - 30", "numeric", "")
-            ]
-        },
-        {
-            "code": "CREAT-EGFR", "name": "CREATININE WITH eGFR", "price": 1500.0, "dept": "Biochemistry", "specimen": "Blood (Serum)",
-            "params": [
-                ("Serum Creatinine", "mg/dL", "0.6 - 1.3", "numeric", ""),
-                ("Estimated GFR", "mL/min/1.73m²", ">= 90", "numeric", ""),
-            ]
-        },
-        {
-            "code": "LFT", "name": "LIVER FUNCTION TEST (LFT)", "price": 3000.0, "dept": "Biochemistry", "specimen": "Blood (Serum)",
-            "params": [
-                ("Total Bilirubin", "mg/dL", "0.2 - 1.2", "numeric", ""),
-                ("Direct Bilirubin", "mg/dL", "0.0 - 0.3", "numeric", ""),
-                ("SGOT (AST)", "U/L", "10 - 40", "numeric", ""),
-                ("SGPT (ALT)", "U/L", "7 - 56", "numeric", ""),
-                ("Alkaline Phosphatase", "U/L", "44 - 147", "numeric", ""),
-                ("Total Protein", "g/dL", "6.0 - 8.3", "numeric", ""),
-                ("Albumin", "g/dL", "3.5 - 5.0", "numeric", "")
-            ]
-        },
-        {
-            "code": "UFR", "name": "URINE FULL REPORT (UFR)", "price": 600.0, "dept": "Pathology", "specimen": "Urine",
-            "params": [
-                ("Color", "", "Yellow / Pale", "text", "Yellow"),
-                ("Appearance", "", "Clear", "text", "Clear"),
-                ("Albumin", "", "Negative", "text", "Nil"),
-                ("Sugar", "", "Negative", "text", "Nil"),
-                ("Pus Cells", "/HPF", "0 - 5", "text", "0 - 2"),
-                ("RBCs", "/HPF", "0 - 2", "text", "Nil"),
-                ("Epithelial Cells", "/HPF", "Occasional", "text", "Occasional")
-            ]
-        },
-        {
-            "code": "FBS", "name": "FASTING BLOOD SUGAR (FBS)", "price": 500.0, "dept": "Biochemistry", "specimen": "Blood (Fluoride)",
-            "params": [
-                ("Fasting Blood Sugar", "mg/dL", "70 - 99", "numeric", "")
-            ]
-        }
-    ]
-
-    for item in standards:
-        # Check if test code exists
-        cursor.execute("SELECT id FROM tests WHERE test_code = ? OR test_name = ?", (item["code"], item["name"]))
-        existing = cursor.fetchone()
-        
-        if not existing:
-            cursor.execute("""
-                INSERT INTO tests (test_code, test_name, price, department, specimen, col_alignments)
-                VALUES (?, ?, ?, ?, ?, ?)
-            """, (item["code"], item["name"], item["price"], item["dept"], item["specimen"], "left,center,center,left,left"))
-            test_id = cursor.lastrowid
-        else:
-            test_id = existing[0]
-
-        # Insert standard parameters
-        for idx, (p_name, unit, ref, inp_type, def_res) in enumerate(item["params"], start=1):
-            cursor.execute("""
-                SELECT id FROM test_parameters WHERE test_id = ? AND param_name = ?
-            """, (test_id, p_name))
-            if not cursor.fetchone():
-                cursor.execute("""
-                    INSERT INTO test_parameters (test_id, param_name, unit, ref_range, display_order, default_result, input_type)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
-                """, (test_id, p_name, unit, ref, idx, def_res, inp_type))
-
-    conn.commit()
-    conn.close()
     return RedirectResponse(url="/manage-tests", status_code=303)
 
 # -----------------------------
@@ -5775,7 +5657,7 @@ def test_entry_page(patient_id: int, test_id: int):
     if bool(p_dict.get("is_cancelled")):
         conn.close()
         manual_bill_no = str(p_dict.get("manual_bill_no") or "").strip()
-        ref_no = f"Med-{patient_id:04d}"
+        ref_no = f"Pri-{patient_id:04d}"
         display_ref_no = f"{ref_no} / {manual_bill_no}" if manual_bill_no else ref_no
         return render_cancelled_bill_page(display_ref_no)
 
@@ -6224,7 +6106,7 @@ def patient_results(request: Request, patient_id: int, updated: Optional[str] = 
     if bool(p.get("is_cancelled")):
         conn.close()
         manual_bill_no = str(p.get("manual_bill_no") or "").strip()
-        ref_no = f"Med-{patient_id:04d}"
+        ref_no = f"Pri-{patient_id:04d}"
         display_ref_no = f"{ref_no} / {manual_bill_no}" if manual_bill_no else ref_no
         return render_cancelled_bill_page(display_ref_no)
 
@@ -6817,7 +6699,7 @@ def cancel_invoice(invoice_id: int, request: Request):
     conn.commit()
     conn.close()
 
-    ref_no = f"Med-{invoice_id:04d}"
+    ref_no = f"Pri-{invoice_id:04d}"
     manual_bill_no = str(row["manual_bill_no"] or "").strip()
     display_ref_no = f"{ref_no} / {manual_bill_no}" if manual_bill_no else ref_no
     success_msg = f"Bill {display_ref_no} cancelled successfully."
@@ -6849,7 +6731,7 @@ async def save_test_results(request: Request):
         p_row = cursor.fetchone()
         if p_row and bool(p_row["is_cancelled"]):
             conn.close()
-            return render_cancelled_bill_page(f"Med-{patient_id:04d}")
+            return render_cancelled_bill_page(f"Pri-{patient_id:04d}")
 
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS patient_parameter_results (
@@ -7227,7 +7109,7 @@ def shared_report_view(token: str, request: Request):
         return HTMLResponse("<h2 style='font-family:Arial; text-align:center; margin-top:80px; color:#e74c3c;'>This report link is invalid or has expired.</h2>", status_code=404)
 
     patient_id, test_id = row[0], row[1]
-    lab_no = f"Med-{patient_id:04d}"
+    lab_no = f"Pri-{patient_id:04d}"
     inner_report = report_view(patient_id, test_id, request)
     if isinstance(inner_report, HTMLResponse):
         inner_html = inner_report.body.decode("utf-8")
@@ -7719,7 +7601,7 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
         or "Main Branch"
     )
 
-    ref_no = f"Med-{patient.get('id', 0):04d}"
+    ref_no = f"Pri-{patient.get('id', 0):04d}"
     manual_bill_no = str(patient.get("manual_bill_no") or "").strip()
     # Keep the existing reference number unchanged when no manual bill was
     # entered; otherwise append it exactly once using the requested slash.
@@ -8510,16 +8392,40 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
                 color: #000;
             }}
 
+            /* Strict single-sheet A4 rules (browser print, mobile
+               print-to-PDF, and WeasyPrint all read this block). */
+            @page {{ size: A4 portrait; margin: 0; }}
             @media print {{
-                body {{ background: none; padding: 0; margin: 0; }}
+                html, body {{ width: 210mm; margin: 0 !important; padding: 0 !important; background: none; }}
                 .action-bar {{ display: none !important; }}
                 .report-page {{ 
-                    box-shadow: none; margin: 0; width: 100%; height: auto; min-height: 297mm; 
+                    box-shadow: none; margin: 0; width: 100%; height: auto; 
+                    /* 296mm (not 297mm): a box exactly as tall as the sheet
+                       spills 1-2 px onto a blank 2nd page in mobile print
+                       engines because of rounding / scaling. Content taller
+                       than one sheet is NOT clipped - it still flows onto
+                       page 2 normally (no overflow:hidden anywhere). */
+                    min-height: 296mm;
+                    box-sizing: border-box;
                     padding: 38mm 15mm 15mm 15mm; border: none; 
+                    page-break-after: avoid; break-after: avoid;
+                    page-break-inside: avoid; break-inside: avoid;
                     -webkit-print-color-adjust: exact; print-color-adjust: exact; 
                     {print_bg_css}
                 }}
-                @page {{ size: A4; margin: 0; }}
+                /* Mobile-only tightening. The "mobile-print" class is added
+                   by the tiny script at the end of <body> ONLY on
+                   phones/tablets, so the desktop output and the WeasyPrint
+                   PDF (no JS) are unchanged. Top padding stays 38mm so
+                   content never runs into the letterhead header artwork. */
+                .mobile-print .report-page {{
+                    min-height: 290mm;
+                    padding-bottom: 10mm;
+                    background-size: 210mm 290mm !important;
+                }}
+                .mobile-print .top-barcode-container {{ margin-bottom: 4px; }}
+                .mobile-print .patient-box {{ margin-bottom: 8px; }}
+                .mobile-print .printed-on-line {{ margin-top: 6px; }}
             }}
         </style>
     </head>
@@ -8641,6 +8547,16 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
             </div>
         </div>
 
+        <script>
+            (function () {{
+                try {{
+                    var ua = navigator.userAgent || "";
+                    var isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(ua) ||
+                        (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+                    if (isMobile) {{ document.documentElement.classList.add("mobile-print"); }}
+                }} catch (e) {{}}
+            }})();
+        </script>
     </body>
     </html>
     """
@@ -8903,7 +8819,7 @@ def sales_analytics_page(
         table_header_html = "<th>Date / Time</th><th>Invoice / Lab No</th><th>Patient Name</th><th>Doctor Name</th><th>Collecting Center</th><th style='text-align:right;'>Cancelled Bill Amount (LKR)</th>"
         body_rows = ""
         for r in cancelled_rows:
-            ref_no = f"Med-{r['patient_id']:04d}"
+            ref_no = f"Pri-{r['patient_id']:04d}"
             display_ref_no = f"{ref_no} / {r['manual_bill_no']}" if r["manual_bill_no"] else ref_no
             date_str = str(r["created_at"] or "")
             patient_name = f"{r['title'] or ''} {r['name'] or ''}".strip()
@@ -8932,7 +8848,7 @@ def sales_analytics_page(
         table_header_html = "<th>Date</th><th>Invoice/Lab No</th><th>Patient Name</th><th>Test(s) Performed</th><th>Doctor</th><th>Center</th><th style='text-align:right;'>Amount (LKR)</th>"
         body_rows = ""
         for r in sales_rows:
-            ref_no = f"Med-{r['patient_id']:04d}"
+            ref_no = f"Pri-{r['patient_id']:04d}"
             display_ref_no = f"{ref_no} / {r['manual_bill_no']}" if r["manual_bill_no"] else ref_no
             date_str = str(r["created_at"] or "").split(" ")[0]
             patient_name = f"{r['title'] or ''} {r['name'] or ''}".strip()
