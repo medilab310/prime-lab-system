@@ -2907,7 +2907,7 @@ def _render_cancel_bills_tab(conn, cursor, search, msg):
     for r in rows:
         p_id = r["patient_id"]
         p_name = f"{(r['title'] or '').strip()} {(r['name'] or '').strip()}".strip()
-        ref_no = f"Pri-{p_id:04d}"
+        ref_no = f"PRI-{p_id:04d}"
         manual_bill_no = str(r["manual_bill_no"] or "").strip()
         display_ref_no = f"{ref_no} / {manual_bill_no}" if manual_bill_no else ref_no
         date_str = str(r["created_at"] or "N/A")
@@ -5657,7 +5657,7 @@ def test_entry_page(patient_id: int, test_id: int):
     if bool(p_dict.get("is_cancelled")):
         conn.close()
         manual_bill_no = str(p_dict.get("manual_bill_no") or "").strip()
-        ref_no = f"Pri-{patient_id:04d}"
+        ref_no = f"PRI-{patient_id:04d}"
         display_ref_no = f"{ref_no} / {manual_bill_no}" if manual_bill_no else ref_no
         return render_cancelled_bill_page(display_ref_no)
 
@@ -6106,7 +6106,7 @@ def patient_results(request: Request, patient_id: int, updated: Optional[str] = 
     if bool(p.get("is_cancelled")):
         conn.close()
         manual_bill_no = str(p.get("manual_bill_no") or "").strip()
-        ref_no = f"Pri-{patient_id:04d}"
+        ref_no = f"PRI-{patient_id:04d}"
         display_ref_no = f"{ref_no} / {manual_bill_no}" if manual_bill_no else ref_no
         return render_cancelled_bill_page(display_ref_no)
 
@@ -6699,7 +6699,7 @@ def cancel_invoice(invoice_id: int, request: Request):
     conn.commit()
     conn.close()
 
-    ref_no = f"Pri-{invoice_id:04d}"
+    ref_no = f"PRI-{invoice_id:04d}"
     manual_bill_no = str(row["manual_bill_no"] or "").strip()
     display_ref_no = f"{ref_no} / {manual_bill_no}" if manual_bill_no else ref_no
     success_msg = f"Bill {display_ref_no} cancelled successfully."
@@ -6731,7 +6731,7 @@ async def save_test_results(request: Request):
         p_row = cursor.fetchone()
         if p_row and bool(p_row["is_cancelled"]):
             conn.close()
-            return render_cancelled_bill_page(f"Pri-{patient_id:04d}")
+            return render_cancelled_bill_page(f"PRI-{patient_id:04d}")
 
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS patient_parameter_results (
@@ -7109,7 +7109,7 @@ def shared_report_view(token: str, request: Request):
         return HTMLResponse("<h2 style='font-family:Arial; text-align:center; margin-top:80px; color:#e74c3c;'>This report link is invalid or has expired.</h2>", status_code=404)
 
     patient_id, test_id = row[0], row[1]
-    lab_no = f"Pri-{patient_id:04d}"
+    lab_no = f"PRI-{patient_id:04d}"
     inner_report = report_view(patient_id, test_id, request)
     if isinstance(inner_report, HTMLResponse):
         inner_html = inner_report.body.decode("utf-8")
@@ -7601,7 +7601,7 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
         or "Main Branch"
     )
 
-    ref_no = f"Pri-{patient.get('id', 0):04d}"
+    ref_no = f"PRI-{patient.get('id', 0):04d}"
     manual_bill_no = str(patient.get("manual_bill_no") or "").strip()
     # Keep the existing reference number unchanged when no manual bill was
     # entered; otherwise append it exactly once using the requested slash.
@@ -8819,7 +8819,7 @@ def sales_analytics_page(
         table_header_html = "<th>Date / Time</th><th>Invoice / Lab No</th><th>Patient Name</th><th>Doctor Name</th><th>Collecting Center</th><th style='text-align:right;'>Cancelled Bill Amount (LKR)</th>"
         body_rows = ""
         for r in cancelled_rows:
-            ref_no = f"Pri-{r['patient_id']:04d}"
+            ref_no = f"PRI-{r['patient_id']:04d}"
             display_ref_no = f"{ref_no} / {r['manual_bill_no']}" if r["manual_bill_no"] else ref_no
             date_str = str(r["created_at"] or "")
             patient_name = f"{r['title'] or ''} {r['name'] or ''}".strip()
@@ -8848,7 +8848,7 @@ def sales_analytics_page(
         table_header_html = "<th>Date</th><th>Invoice/Lab No</th><th>Patient Name</th><th>Test(s) Performed</th><th>Doctor</th><th>Center</th><th style='text-align:right;'>Amount (LKR)</th>"
         body_rows = ""
         for r in sales_rows:
-            ref_no = f"Pri-{r['patient_id']:04d}"
+            ref_no = f"PRI-{r['patient_id']:04d}"
             display_ref_no = f"{ref_no} / {r['manual_bill_no']}" if r["manual_bill_no"] else ref_no
             date_str = str(r["created_at"] or "").split(" ")[0]
             patient_name = f"{r['title'] or ''} {r['name'] or ''}".strip()
