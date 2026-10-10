@@ -6,6 +6,7 @@ import html
 import threading
 import secrets
 import hashlib
+import base64
 import hmac
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -7017,7 +7018,7 @@ def _legacy_qr_notice_page() -> HTMLResponse:
 
 
 def _report_pdf_response(patient_id: int, test_id: int, request: Request,
-                         public: bool, fallback_url: str):
+                         public: bool, fallback_url: str, public_report_layout: bool = False):
     """Render the existing report HTML to a PDF. The report builder stays the
     single source of truth for report data and styling."""
     extra_headers = dict(PUBLIC_REPORT_HEADERS) if public else {}
@@ -7027,7 +7028,10 @@ def _report_pdf_response(patient_id: int, test_id: int, request: Request,
         # Keep the system usable on installations without WeasyPrint.
         return RedirectResponse(url=fallback_url, status_code=303)
 
-    report_html = _build_report_html(patient_id, test_id, request, public=public)
+    if public and public_report_layout:
+        report_html = _build_public_report_html(patient_id, test_id, request)
+    else:
+        report_html = _build_report_html(patient_id, test_id, request, public=public)
     if isinstance(report_html, HTMLResponse):
         html_text = report_html.body.decode("utf-8")
         if report_html.status_code != 200:
@@ -7063,6 +7067,72 @@ def report_download(patient_id: int, test_id: int, request: Request):
     )
 
 
+# ---- Local Code 128-B barcode (no third-party request) for the PUBLIC report ----
+# Widths per symbol value (0..105 data/start, 106 = stop), in modules, alternating
+# bar/space starting with a bar.
+_CODE128_WIDTHS = [
+    "212222", "222122", "222221", "121223", "121322", "131222", "122213", "122312",
+    "132212", "221213", "221312", "231212", "112232", "122132", "122231", "113222",
+    "123122", "123221", "223211", "221132", "221231", "213212", "223112", "312131",
+    "311222", "321122", "321221", "312212", "322112", "322211", "212123", "212321",
+    "232121", "111323", "131123", "131321", "112313", "132113", "132311", "211313",
+    "231113", "231311", "112133", "112331", "132131", "113123", "113321", "133121",
+    "313121", "211331", "231131", "213113", "213311", "213131", "311123", "311321",
+    "331121", "312113", "312311", "332111", "314111", "221411", "431111", "111224",
+    "111422", "121124", "121421", "141122", "141221", "112214", "112412", "122114",
+    "122411", "142112", "142211", "241211", "221114", "413111", "241112", "134111",
+    "111242", "121142", "121241", "114212", "124112", "124211", "411212", "421112",
+    "421211", "212141", "214121", "412121", "111143", "111341", "131141", "114113",
+    "114311", "411113", "411311", "113141", "114131", "311141", "411131", "211412",
+    "211214", "211232", "2331112",
+]
+
+
+def _code128b_data_uri(text: str):
+    """Returns an SVG data: URI of a Code 128-B barcode for `text` (the lab
+    reference number), or None if it cannot be encoded."""
+    try:
+        if not text or any(not (32 <= ord(ch) <= 126) for ch in text):
+            return None
+        values = [104] + [ord(ch) - 32 for ch in text]
+        checksum = (104 + sum(i * v for i, v in enumerate(values[1:], start=1))) % 103
+        values += [checksum, 106]
+        quiet = 10
+        x = quiet
+        rects = []
+        for val in values:
+            is_bar = True
+            for w in _CODE128_WIDTHS[val]:
+                width = int(w)
+                if is_bar:
+                    rects.append(f'<rect x="{x}" y="0" width="{width}" height="30"/>')
+                x += width
+                is_bar = not is_bar
+        total = x + quiet
+        svg = (
+            f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {total} 30" '
+            f'preserveAspectRatio="none" shape-rendering="crispEdges">'
+            f'<rect width="{total}" height="30" fill="#fff"/><g fill="#000">{"".join(rects)}</g></svg>'
+        )
+        return "data:image/svg+xml;base64," + base64.b64encode(svg.encode("ascii")).decode("ascii")
+    except Exception:
+        return None
+
+
+def _build_public_report_html(patient_id: int, test_id: int, request: Request):
+    """Public report HTML = the official staff report layout (always with the
+    lab letterhead, barcode and patient registration box), minus staff controls.
+    Only used by the two /public-report/{token} routes."""
+    built = _build_report_html(patient_id, test_id, request, letterhead=1, public=True)
+    if isinstance(built, str):
+        ref_no = f"PRI-{patient_id:04d}"
+        remote = f"https://barcode.tec-it.com/barcode.ashx?data={ref_no}&code=Code128&dpi=96&hidehrt=true"
+        local = _code128b_data_uri(ref_no)
+        if local and remote in built:
+            built = built.replace(remote, local, 1)
+    return built
+
+
 @app.get("/public-report/{token}", response_class=HTMLResponse)
 def public_report_view(token: str, request: Request):
     """Public, unauthenticated, READ-ONLY view of exactly one report, reached
@@ -7077,11 +7147,17 @@ def public_report_view(token: str, request: Request):
         )
     patient_id, test_id = target
 
-    built = _build_report_html(patient_id, test_id, request, public=True)
+    built = _build_public_report_html(patient_id, test_id, request)
     if isinstance(built, HTMLResponse):
         built = built.body.decode("utf-8")
     if not isinstance(built, str) or "Patient not found" in built[:200]:
         return _public_message_page("Report unavailable", "This report is no longer available.", 404)
+
+    # Fail closed: the official letterhead, barcode and patient registration box
+    # must all be present before anything is served.
+    if ("url('" not in built or 'class="top-barcode-container"' not in built
+            or 'class="patient-box"' not in built or "/letterhead.png" not in built):
+        return _public_message_page("Report unavailable", "This report cannot be displayed right now.", 500)
 
     # Fail closed: refuse to serve if any staff control survived.
     if 'class="action-bar"' in built or "/test-entry/" in built:
@@ -7090,15 +7166,16 @@ def public_report_view(token: str, request: Request):
     safe_token = html.escape(token, quote=True)
     head_css = (
         "<style>.action-bar{display:none !important;}"
-        "@media print{.public-bar,.public-banner{display:none !important;}}</style>"
+        "body{padding-bottom:76px !important;}"
+        ".public-bar{position:fixed;left:0;right:0;bottom:0;z-index:50;background:#ffffff;"
+        "border-top:1px solid #e2e8f0;box-shadow:0 -2px 8px rgba(0,0,0,0.08);padding:10px;"
+        "text-align:center;font-family:Arial,sans-serif;}"
+        "@media print{.public-bar{display:none !important;}body{padding-bottom:0 !important;}}</style>"
     )
     public_bar = f"""
-    <div class="public-banner" style="max-width:900px;margin:16px auto 0 auto;background:#eff6ff;border:1px solid #bfdbfe;border-radius:10px;padding:14px 20px;text-align:center;font-family:Arial,sans-serif;color:#1e3a5f;">
-        <strong>Your laboratory test report</strong><br>You can view it below, print it, or download it as a PDF.
-    </div>
-    <div class="public-bar" style="max-width:900px;margin:12px auto 12px auto;text-align:center;font-family:Arial,sans-serif;">
-        <a href="/public-report/{safe_token}/download" style="display:inline-block;background:#0f4c81;color:#fff;padding:12px 26px;border-radius:8px;text-decoration:none;font-weight:bold;font-size:14px;margin:4px;">&#128196; Download PDF</a>
-        <button type="button" onclick="window.print()" style="display:inline-block;background:#0f172a;color:#fff;padding:12px 26px;border-radius:8px;border:none;font-weight:bold;font-size:14px;cursor:pointer;margin:4px;">&#128424; Print</button>
+    <div class="public-bar">
+        <a href="/public-report/{safe_token}/download" style="display:inline-block;background:#0f4c81;color:#fff;padding:11px 24px;border-radius:8px;text-decoration:none;font-weight:bold;font-size:14px;margin:2px 4px;">&#128196; Download PDF</a>
+        <button type="button" onclick="window.print()" style="display:inline-block;background:#0f172a;color:#fff;padding:11px 24px;border-radius:8px;border:none;font-weight:bold;font-size:14px;cursor:pointer;margin:2px 4px;">&#128424; Print</button>
     </div>
     """
 
@@ -7106,10 +7183,10 @@ def public_report_view(token: str, request: Request):
         built = built.replace("</head>", head_css + "</head>", 1)
     else:
         built = head_css + built
-    if "<body>" in built:
-        built = built.replace("<body>", "<body>" + public_bar, 1)
+    if "</body>" in built:
+        built = built.replace("</body>", public_bar + "</body>", 1)
     else:
-        built = public_bar + built
+        built = built + public_bar
 
     return HTMLResponse(built, headers=dict(PUBLIC_REPORT_HEADERS))
 
@@ -7128,6 +7205,7 @@ def public_report_download(token: str, request: Request):
     return _report_pdf_response(
         patient_id, test_id, request, public=True,
         fallback_url=f"/public-report/{token}",
+        public_report_layout=True,
     )
 
 # -------------------------------------------------------------
