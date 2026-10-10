@@ -767,9 +767,33 @@ LOGOUT_SYNC_SCRIPT = """
 </script>
 """
 
+# Public (no-login) report endpoints. These must never run the staff
+# logout-sync script (it bounces visitors without a staff cookie to /login),
+# and must never emit a Set-Cookie header.
+PUBLIC_REPORT_PATH_PREFIXES = ("/public-report/", "/shared-report/")
+
+PUBLIC_REPORT_HEADERS = {
+    "Cache-Control": "no-store, max-age=0",
+    "Pragma": "no-cache",
+    "X-Robots-Tag": "noindex, nofollow, noarchive",
+    "Referrer-Policy": "no-referrer",
+    "X-Content-Type-Options": "nosniff",
+}
+
+
 @app.middleware("http")
 async def inject_logout_sync(request: Request, call_next):
     response = await call_next(request)
+
+    if request.url.path.startswith(PUBLIC_REPORT_PATH_PREFIXES):
+        # Defense in depth: a public report response can NEVER create a session.
+        response.raw_headers[:] = [
+            (k, v) for (k, v) in response.raw_headers if k.lower() != b"set-cookie"
+        ]
+        for _hk, _hv in PUBLIC_REPORT_HEADERS.items():
+            response.headers[_hk] = _hv
+        return response
+
     content_type = response.headers.get("content-type", "")
     body = getattr(response, "body", None)
 
@@ -6868,25 +6892,146 @@ def print_report(patient_id: int):
 
 
 # -------------------------------------------------------------
-# DIRECT PDF DOWNLOAD ROUTE (QR + Download Button)
+# DIRECT PDF DOWNLOAD ROUTE (staff) + PUBLIC QR REPORT ROUTES
 # -------------------------------------------------------------
-@app.get("/report-download/{patient_id}/{test_id}")
-def report_download(patient_id: int, test_id: int, request: Request):
-    """Render the existing report HTML to a PDF for QR-code/download use.
+_REPORT_QR_TABLE_READY = False
+_QR_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
 
-    The report-view route remains the single source of truth for report data and
-    styling, so this does not duplicate or change the existing report logic.
-    """
+
+def _ensure_report_qr_table(cursor) -> None:
+    """Additive-only table: maps an unguessable token to ONE (patient, test)."""
+    global _REPORT_QR_TABLE_READY
+    if _REPORT_QR_TABLE_READY:
+        return
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS report_qr_tokens (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            token TEXT UNIQUE NOT NULL,
+            patient_id INTEGER NOT NULL,
+            test_id INTEGER NOT NULL,
+            created_at TEXT,
+            UNIQUE(patient_id, test_id)
+        )
+    """)
+    _REPORT_QR_TABLE_READY = True
+
+
+def _get_or_create_report_qr_token(patient_id: int, test_id: int):
+    """Returns the stable QR token for a report (creating it if needed), or
+    None on any problem (callers then omit the QR - fail closed)."""
+    conn = None
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        _ensure_report_qr_table(cursor)
+        cursor.execute(
+            "SELECT token FROM report_qr_tokens WHERE patient_id = ? AND test_id = ? LIMIT 1",
+            (patient_id, test_id),
+        )
+        row = cursor.fetchone()
+        if row:
+            return row[0]
+
+        # Only mint tokens for tests that really belong to this patient.
+        cursor.execute(
+            "SELECT 1 FROM patient_assigned_tests WHERE patient_id = ? AND test_id = ? LIMIT 1",
+            (patient_id, test_id),
+        )
+        if not cursor.fetchone():
+            return None
+
+        cursor.execute(
+            "INSERT OR IGNORE INTO report_qr_tokens (token, patient_id, test_id, created_at) VALUES (?, ?, ?, ?)",
+            (secrets.token_urlsafe(24), patient_id, test_id, now_colombo().isoformat(timespec="seconds")),
+        )
+        conn.commit()
+        cursor.execute(
+            "SELECT token FROM report_qr_tokens WHERE patient_id = ? AND test_id = ? LIMIT 1",
+            (patient_id, test_id),
+        )
+        row = cursor.fetchone()
+        return row[0] if row else None
+    except Exception:
+        return None
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def _resolve_report_qr_token(token: str):
+    """token -> (patient_id, test_id) or None. Never raises."""
+    if not token or not _QR_TOKEN_RE.match(token):
+        return None
+    conn = None
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        _ensure_report_qr_table(cursor)
+        cursor.execute(
+            "SELECT patient_id, test_id FROM report_qr_tokens WHERE token = ? LIMIT 1",
+            (token,),
+        )
+        row = cursor.fetchone()
+        return (row[0], row[1]) if row else None
+    except Exception:
+        return None
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def _public_message_page(title: str, message: str, status_code: int) -> HTMLResponse:
+    """Neutral standalone page for public visitors: no staff UI, no login or
+    dashboard links, no cookies."""
+    return HTMLResponse(
+        f"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>{html.escape(title)}</title></head>
+<body style="font-family:Arial,sans-serif;background:#f4f7fe;color:#1b2559;margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;">
+<div style="background:#fff;border:1px solid #e2e8f0;border-radius:14px;padding:40px 32px;max-width:440px;text-align:center;">
+<h2 style="margin:0 0 12px 0;font-size:20px;">{html.escape(title)}</h2>
+<p style="margin:0;color:#707eae;font-size:14px;line-height:1.6;">{html.escape(message)}</p>
+</div></body></html>""",
+        status_code=status_code,
+        headers=dict(PUBLIC_REPORT_HEADERS),
+    )
+
+
+def _legacy_qr_notice_page() -> HTMLResponse:
+    """Shown when an OLD printed QR (/report-download/{patient}/{test}) is opened
+    without staff permission. It never redirects to login, never sets cookies
+    and never reveals report data."""
+    return _public_message_page(
+        "This QR link is no longer active",
+        "This QR code comes from an older report format and can no longer open the report directly. "
+        "Please contact the laboratory to receive your report.",
+        410,
+    )
+
+
+def _report_pdf_response(patient_id: int, test_id: int, request: Request,
+                         public: bool, fallback_url: str):
+    """Render the existing report HTML to a PDF. The report builder stays the
+    single source of truth for report data and styling."""
+    extra_headers = dict(PUBLIC_REPORT_HEADERS) if public else {}
     try:
         from weasyprint import HTML
     except Exception:
         # Keep the system usable on installations without WeasyPrint.
-        return RedirectResponse(url=f"/report-view/{patient_id}/{test_id}", status_code=303)
+        return RedirectResponse(url=fallback_url, status_code=303)
 
-    report_html = report_view(patient_id, test_id, request)
+    report_html = _build_report_html(patient_id, test_id, request, public=public)
     if isinstance(report_html, HTMLResponse):
-        html_bytes = report_html.body
-        html_text = html_bytes.decode("utf-8")
+        html_text = report_html.body.decode("utf-8")
+        if report_html.status_code != 200:
+            return report_html
     elif isinstance(report_html, str):
         html_text = report_html
     else:
@@ -6897,10 +7042,92 @@ def report_download(patient_id: int, test_id: int, request: Request):
         return HTMLResponse(content=f"<h3>Unable to generate PDF: {html.escape(str(exc))}</h3>", status_code=500)
 
     safe_name = re.sub(r"[^A-Za-z0-9_-]+", "_", f"PRIME_{patient_id}_{test_id}").strip("_") or "PRIME_REPORT"
-    return Response(
-        content=pdf_bytes,
-        media_type="application/pdf",
-        headers={"Content-Disposition": f'attachment; filename="{safe_name}.pdf"'}
+    headers = {"Content-Disposition": f'attachment; filename="{safe_name}.pdf"'}
+    headers.update(extra_headers)
+    return Response(content=pdf_bytes, media_type="application/pdf", headers=headers)
+
+
+@app.get("/report-download/{patient_id}/{test_id}")
+def report_download(patient_id: int, test_id: int, request: Request):
+    """STAFF-ONLY PDF download (legacy URL, kept so existing routes/links work).
+
+    Old printed reports have a QR pointing here. Visitors without report
+    permission now get a neutral notice instead of an auth-gated page - this
+    route never logs anyone in, never sets cookies and never redirects to /login.
+    """
+    if not (user_can(request, "can_view_reports") or user_can(request, "reports")):
+        return _legacy_qr_notice_page()
+    return _report_pdf_response(
+        patient_id, test_id, request, public=False,
+        fallback_url=f"/report-view/{patient_id}/{test_id}",
+    )
+
+
+@app.get("/public-report/{token}", response_class=HTMLResponse)
+def public_report_view(token: str, request: Request):
+    """Public, unauthenticated, READ-ONLY view of exactly one report, reached
+    from the QR code. Access = possession of the random token. It ignores any
+    cookies, sets none, and exposes no staff controls or other patient data."""
+    target = _resolve_report_qr_token(token)
+    if not target:
+        return _public_message_page(
+            "Report link invalid",
+            "This report link is invalid or no longer available. Please contact the laboratory.",
+            404,
+        )
+    patient_id, test_id = target
+
+    built = _build_report_html(patient_id, test_id, request, public=True)
+    if isinstance(built, HTMLResponse):
+        built = built.body.decode("utf-8")
+    if not isinstance(built, str) or "Patient not found" in built[:200]:
+        return _public_message_page("Report unavailable", "This report is no longer available.", 404)
+
+    # Fail closed: refuse to serve if any staff control survived.
+    if 'class="action-bar"' in built or "/test-entry/" in built:
+        return _public_message_page("Report unavailable", "This report cannot be displayed right now.", 500)
+
+    safe_token = html.escape(token, quote=True)
+    head_css = (
+        "<style>.action-bar{display:none !important;}"
+        "@media print{.public-bar,.public-banner{display:none !important;}}</style>"
+    )
+    public_bar = f"""
+    <div class="public-banner" style="max-width:900px;margin:16px auto 0 auto;background:#eff6ff;border:1px solid #bfdbfe;border-radius:10px;padding:14px 20px;text-align:center;font-family:Arial,sans-serif;color:#1e3a5f;">
+        <strong>Your laboratory test report</strong><br>You can view it below, print it, or download it as a PDF.
+    </div>
+    <div class="public-bar" style="max-width:900px;margin:12px auto 12px auto;text-align:center;font-family:Arial,sans-serif;">
+        <a href="/public-report/{safe_token}/download" style="display:inline-block;background:#0f4c81;color:#fff;padding:12px 26px;border-radius:8px;text-decoration:none;font-weight:bold;font-size:14px;margin:4px;">&#128196; Download PDF</a>
+        <button type="button" onclick="window.print()" style="display:inline-block;background:#0f172a;color:#fff;padding:12px 26px;border-radius:8px;border:none;font-weight:bold;font-size:14px;cursor:pointer;margin:4px;">&#128424; Print</button>
+    </div>
+    """
+
+    if "</head>" in built:
+        built = built.replace("</head>", head_css + "</head>", 1)
+    else:
+        built = head_css + built
+    if "<body>" in built:
+        built = built.replace("<body>", "<body>" + public_bar, 1)
+    else:
+        built = public_bar + built
+
+    return HTMLResponse(built, headers=dict(PUBLIC_REPORT_HEADERS))
+
+
+@app.get("/public-report/{token}/download")
+def public_report_download(token: str, request: Request):
+    """Public PDF download for the single report behind a QR token."""
+    target = _resolve_report_qr_token(token)
+    if not target:
+        return _public_message_page(
+            "Report link invalid",
+            "This report link is invalid or no longer available. Please contact the laboratory.",
+            404,
+        )
+    patient_id, test_id = target
+    return _report_pdf_response(
+        patient_id, test_id, request, public=True,
+        fallback_url=f"/public-report/{token}",
     )
 
 # -------------------------------------------------------------
@@ -7110,7 +7337,7 @@ def shared_report_view(token: str, request: Request):
 
     patient_id, test_id = row[0], row[1]
     lab_no = f"PRI-{patient_id:04d}"
-    inner_report = report_view(patient_id, test_id, request)
+    inner_report = _build_report_html(patient_id, test_id, request, public=True)
     if isinstance(inner_report, HTMLResponse):
         inner_html = inner_report.body.decode("utf-8")
     elif isinstance(inner_report, str):
@@ -7204,7 +7431,10 @@ def shared_report_download(token: str, request: Request):
         return HTMLResponse("<h2 style='font-family:Arial; text-align:center; margin-top:80px; color:#e74c3c;'>This report link is invalid or has expired.</h2>", status_code=404)
 
     patient_id, test_id = row[0], row[1]
-    return report_download(patient_id, test_id, request)
+    return _report_pdf_response(
+        patient_id, test_id, request, public=True,
+        fallback_url=f"/shared-report/{token}",
+    )
 
 
 # -------------------------------------------------------------
@@ -7516,9 +7746,43 @@ def report_letterhead_preview(patient_id: int, test_id: int, request: Request):
 
 @app.get("/report-view/{patient_id}/{test_id}", response_class=HTMLResponse)
 def report_view(patient_id: int, test_id: int, request: Request, letterhead: Optional[int] = None):
+    # Staff route: unchanged behaviour, still requires a DB-verified permission.
+    return _build_report_html(patient_id, test_id, request, letterhead=letterhead, public=False)
+
+
+def _strip_staff_controls(report_html: str) -> str:
+    """Removes the staff action bar ("Back to Edit", print-mode links) from
+    report HTML so it can never be shown on a public page."""
+    return re.sub(
+        r'<div class="action-bar">.*?</div>\s*</div>',
+        "",
+        report_html,
+        count=1,
+        flags=re.S,
+    )
+
+
+def _build_report_html(patient_id: int, test_id: int, request: Request,
+                       letterhead: Optional[int] = None, public: bool = False):
+    """public=False -> staff view (permission checked).
+    public=True  -> only ever called by token-validated public routes; staff
+    controls are stripped from the output. This is a plain function (not a
+    route parameter) so `public` can never be supplied by a client."""
+    result = _report_html_impl(patient_id, test_id, request, letterhead, public)
+    if public and isinstance(result, str):
+        result = _strip_staff_controls(result)
+    return result
+
+
+def _report_html_impl(patient_id: int, test_id: int, request: Request,
+                      letterhead: Optional[int] = None, public: bool = False):
     # Database-verified permission to view/print a finished report.
-    if not (user_can(request, "can_view_reports") or user_can(request, "reports")):
+    # Skipped ONLY for the token-gated public routes (public=True).
+    if not public and not (user_can(request, "can_view_reports") or user_can(request, "reports")):
         return render_locked_page("View Reports")
+
+    # Opaque, unguessable token that the printed QR code points to.
+    qr_token = _get_or_create_report_qr_token(patient_id, test_id)
 
     # Resolve letterhead state: an explicit query param (?letterhead=0/1)
     # always wins (preserves the existing toggle/link behavior exactly);
@@ -8085,9 +8349,14 @@ def report_view(patient_id: int, test_id: int, request: Request, letterhead: Opt
         """
 
     barcode_url = f"https://barcode.tec-it.com/barcode.ashx?data={ref_no}&code=Code128&dpi=96&hidehrt=true"
-    download_url = str(request.base_url).rstrip("/") + f"/report-download/{patient_id}/{test_id}"
-    qr_data = quote(download_url, safe="")
-    qr_url = f"https://api.qrserver.com/v1/create-qr-code/?size=120x120&data={qr_data}"
+    if qr_token:
+        # Dedicated, unauthenticated, read-only public page for this ONE report.
+        download_url = str(request.base_url).rstrip("/") + f"/public-report/{qr_token}"
+        qr_data = quote(download_url, safe="")
+        qr_url = f"https://api.qrserver.com/v1/create-qr-code/?size=120x120&data={qr_data}"
+    else:
+        # Fail closed: never fall back to a guessable /report-download/{id}/{id} link.
+        qr_url = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
 
     show_letterhead_bg = letterhead != 0
 
