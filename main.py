@@ -3,6 +3,7 @@ import libsql
 import os
 import re
 import html
+from html.parser import HTMLParser
 import threading
 import secrets
 import hashlib
@@ -5179,7 +5180,9 @@ def edit_test_category_page(test_id: int):
 
     def sel(val, target): return "selected" if val == target else ""
 
-    notes_value = test[4] if test[4] else ""
+    # Escaped for the <textarea> only (same text the admin saw before, but a
+    # stray </textarea> or entity can no longer corrupt the page or the saved HTML).
+    notes_value = html.escape(html.unescape(str(test[4])), quote=False) if test[4] else ""
     price_value = test[1] if test[1] is not None else 0.0
     department_value = test[2] if test[2] else ""
     specimen_value = test[3] if test[3] else ""
@@ -7822,6 +7825,100 @@ def report_letterhead_preview(patient_id: int, test_id: int, request: Request):
     return report_view(patient_id, test_id, request, letterhead=1)
 
 
+# -------------------------------------------------------------
+# TEST CATEGORY NOTES / DESCRIPTION -> safe, well-formed HTML fragment
+# -------------------------------------------------------------
+# The note is entered as HTML (tables, <b>, <br>, ...) in Manage Tests and is
+# printed raw on the report. These helpers make sure it (a) is un-escaped even
+# if it was stored escaped/double-escaped, (b) cannot run scripts, and (c)
+# cannot leave a tag open and swallow the rest of the report (signature, QR).
+_NOTE_ESCAPED_TAG_RE = re.compile(
+    r"&lt;\s*/?\s*(?:table|thead|tbody|tfoot|tr|td|th|caption|colgroup|col|b|strong|i|em|u|br|hr|p|div|span|"
+    r"ul|ol|li|h[1-6]|font|sub|sup|center|small|big)\b",
+    re.I,
+)
+_NOTE_BLOCK_RE = re.compile(
+    r"<\s*(script|iframe|object|embed|applet|form|style\s+[^>]*onload)\b[^>]*>.*?<\s*/\s*\1\s*>", re.I | re.S
+)
+_NOTE_SINGLE_RE = re.compile(
+    r"<\s*/?\s*(?:script|iframe|object|embed|applet|form|meta|link|base|input|button|textarea|select)\b[^>]*>", re.I
+)
+_NOTE_EVENT_ATTR_RE = re.compile(r"""\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)""", re.I)
+_NOTE_JS_URL_RE = re.compile(
+    r"""(href|src|action|formaction|xlink:href)\s*=\s*(["']?)\s*(?:javascript|vbscript)\s*:[^"'>\s]*\2""", re.I
+)
+_NOTE_VOID_TAGS = {"br", "hr", "img", "col", "input", "meta", "link", "wbr", "area", "base", "source", "track"}
+
+
+class _NoteBalancer(HTMLParser):
+    """Re-emits an HTML fragment unchanged, except that stray closing tags are
+    dropped and any tag left open is closed at the end."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=False)
+        self.out = []
+        self.stack = []
+
+    def handle_starttag(self, tag, attrs):
+        self.out.append(self.get_starttag_text())
+        if tag not in _NOTE_VOID_TAGS:
+            self.stack.append(tag)
+
+    def handle_startendtag(self, tag, attrs):
+        self.out.append(self.get_starttag_text())
+
+    def handle_endtag(self, tag):
+        if tag in self.stack:
+            while self.stack:
+                top = self.stack.pop()
+                self.out.append(f"</{top}>")
+                if top == tag:
+                    break
+        # else: unmatched closing tag -> dropped
+
+    def handle_data(self, data):
+        self.out.append(data)
+
+    def handle_entityref(self, name):
+        self.out.append(f"&{name};")
+
+    def handle_charref(self, name):
+        self.out.append(f"&#{name};")
+
+    def close_all(self):
+        self.close()
+        while self.stack:
+            self.out.append(f"</{self.stack.pop()}>")
+        return "".join(self.out)
+
+
+def prepare_category_note_html(raw_note) -> str:
+    """Turns a stored test-category note/description into HTML that is safe to
+    print raw on a report. Never raises: on any problem the (escaped) text is
+    returned so the report always renders."""
+    text = "" if raw_note is None else str(raw_note)
+    try:
+        text = html.unescape(text)
+        for _ in range(2):  # handle notes that were stored double-escaped
+            if _NOTE_ESCAPED_TAG_RE.search(text):
+                text = html.unescape(text)
+            else:
+                break
+        for _ in range(5):  # repeat so nested/obfuscated tags cannot survive
+            cleaned = _NOTE_BLOCK_RE.sub("", text)
+            cleaned = _NOTE_SINGLE_RE.sub("", cleaned)
+            cleaned = _NOTE_EVENT_ATTR_RE.sub("", cleaned)
+            cleaned = _NOTE_JS_URL_RE.sub(r'\1="#"', cleaned)
+            if cleaned == text:
+                break
+            text = cleaned
+        balancer = _NoteBalancer()
+        balancer.feed(text)
+        return balancer.close_all()
+    except Exception:
+        return html.escape(text)
+
+
 @app.get("/report-view/{patient_id}/{test_id}", response_class=HTMLResponse)
 def report_view(patient_id: int, test_id: int, request: Request, letterhead: Optional[int] = None):
     # Staff route: unchanged behaviour, still requires a DB-verified permission.
@@ -8016,7 +8113,7 @@ def _report_html_impl(patient_id: int, test_id: int, request: Request,
             for n_key in ["notes", "description", "details", "info", "test_description"]:
                 if n_key in t_keys and test_row[n_key]:
                     raw_note = str(test_row[n_key])
-                    clean_note = html.unescape(raw_note)
+                    clean_note = prepare_category_note_html(raw_note)
                     test_notes_html = f"<div class='report-test-note test-category-note interpretation-note'>{clean_note}</div>"
                     break
     except Exception as e:
