@@ -3441,6 +3441,7 @@ def add_patient_page(request: Request, saved_id: int = None):
                             <option value="Mr.">Mr.</option>
                             <option value="Mrs.">Mrs.</option>
                             <option value="Miss">Miss</option>
+                            <option value="Ms.">Ms.</option>
                             <option value="Rev.">Rev.</option>
                             <option value="Dr.">Dr.</option>
                             <option value="Master">Master</option>
@@ -3510,7 +3511,7 @@ def add_patient_page(request: Request, saved_id: int = None):
                 const gender = document.getElementById("genderSelect");
                 if (title === "Mr." || title === "Master") {{
                     gender.value = "Male";
-                }} else if (title === "Mrs." || title === "Miss") {{
+                }} else if (title === "Mrs." || title === "Miss" || title === "Ms.") {{
                     gender.value = "Female";
                 }}
             }}
@@ -5870,6 +5871,7 @@ def test_entry_page(patient_id: int, test_id: int):
                         <option value="Mr." {"selected" if p_title == "Mr." else ""}>Mr.</option>
                         <option value="Mrs." {"selected" if p_title == "Mrs." else ""}>Mrs.</option>
                         <option value="Miss" {"selected" if p_title == "Miss" else ""}>Miss</option>
+                        <option value="Ms." {"selected" if p_title == "Ms." else ""}>Ms.</option>
                         <option value="Rev." {"selected" if p_title == "Rev." else ""}>Rev.</option>
                         <option value="Dr." {"selected" if p_title == "Dr." else ""}>Dr.</option>
                         <option value="Master" {"selected" if p_title == "Master" else ""}>Master</option>
@@ -6547,6 +6549,7 @@ def patient_results(request: Request, patient_id: int, updated: Optional[str] = 
                                     <option value="Mr." {"selected" if p_title == "Mr." else ""}>Mr.</option>
                                     <option value="Mrs." {"selected" if p_title == "Mrs." else ""}>Mrs.</option>
                                     <option value="Miss" {"selected" if p_title == "Miss" else ""}>Miss</option>
+                                    <option value="Ms." {"selected" if p_title == "Ms." else ""}>Ms.</option>
                                     <option value="Rev." {"selected" if p_title == "Rev." else ""}>Rev.</option>
                                     <option value="Dr." {"selected" if p_title == "Dr." else ""}>Dr.</option>
                                     <option value="Master" {"selected" if p_title == "Master" else ""}>Master</option>
