@@ -3326,6 +3326,78 @@ def lookup_patient_by_phone(request: Request, phone: str = ""):
     }
 
 
+
+# -------------------------------------------------------------
+# Shared helpers: Doctor / Center dropdowns for the patient-details edit forms
+# (Result Entry + Patient Results). patients.doctor stores the doctor CODE
+# (that is what commission/reports join on), so editing must use a dropdown
+# of real doctors. A "Manual" option stores a typed name (no commission link).
+# -------------------------------------------------------------
+MANUAL_DOCTOR_VALUE = "__manual__"
+
+
+def _build_doctor_select_html(cursor, current_doctor, select_name, manual_name, input_style):
+    cursor.execute("SELECT code, name FROM doctors ORDER BY name")
+    docs = cursor.fetchall()
+    cur = str(current_doctor or "").strip()
+    selected_value = "None"
+    manual_text = ""
+    if cur and cur != "None":
+        by_code = [d for d in docs if str(d[0]) == cur]
+        by_name = [d for d in docs if str(d[1] or "").strip().lower() == cur.lower()]
+        if by_code:
+            selected_value = str(by_code[0][0])
+        elif by_name:
+            # Older records saved the typed doctor NAME - map it back to the
+            # real doctor so commission is calculated after the next save.
+            selected_value = str(by_name[0][0])
+        else:
+            selected_value = MANUAL_DOCTOR_VALUE
+            manual_text = cur
+    opts = f'<option value="None" {"selected" if selected_value == "None" else ""}>-- None --</option>'
+    for d in docs:
+        code = str(d[0])
+        opts += (f'<option value="{html.escape(code, quote=True)}" {"selected" if selected_value == code else ""}>'
+                 f'{html.escape(str(d[1] or ""))} ({html.escape(code)})</option>')
+    opts += (f'<option value="{MANUAL_DOCTOR_VALUE}" {"selected" if selected_value == MANUAL_DOCTOR_VALUE else ""}>'
+             f'&#9998; Other / Manual doctor name...</option>')
+    show_manual = "block" if selected_value == MANUAL_DOCTOR_VALUE else "none"
+    return f"""
+    <div>
+        <select name="{select_name}" style="{input_style}"
+                onchange="var m=this.parentNode.querySelector('.doc-manual-input'); m.style.display=(this.value==='{MANUAL_DOCTOR_VALUE}')?'block':'none'; if(this.value==='{MANUAL_DOCTOR_VALUE}') m.focus();">
+            {opts}
+        </select>
+        <input type="text" class="doc-manual-input" name="{manual_name}" value="{html.escape(manual_text, quote=True)}"
+               placeholder="Type doctor name" style="{input_style} display:{show_manual}; margin-top:6px;">
+    </div>
+    """
+
+
+def _build_center_select_html(cursor, current_center, select_name, input_style):
+    cursor.execute("SELECT center_name FROM collecting_centers ORDER BY center_name")
+    names = [str(r[0]) for r in cursor.fetchall() if r[0]]
+    cur = str(current_center or "").strip()
+    if not names:
+        names = ["Main Branch"]
+    opts = ""
+    if not cur:
+        opts += '<option value="" selected>-- Select Center --</option>'
+    if cur and cur not in names:
+        # Keep a legacy / since-deleted center value instead of losing it.
+        opts += f'<option value="{html.escape(cur, quote=True)}" selected>{html.escape(cur)}</option>'
+    for n in names:
+        opts += f'<option value="{html.escape(n, quote=True)}" {"selected" if n == cur else ""}>{html.escape(n)}</option>'
+    return f'<select name="{select_name}" style="{input_style}">{opts}</select>'
+
+
+def _resolve_doctor_form_value(selected, manual):
+    selected = str(selected or "").strip()
+    if selected == MANUAL_DOCTOR_VALUE:
+        return str(manual or "").strip() or "None"
+    return selected or "None"
+
+
 @app.get("/add-patient", response_class=HTMLResponse)
 def add_patient_page(request: Request, saved_id: int = None):
     current_user = get_current_user(request)
@@ -3418,6 +3490,14 @@ def add_patient_page(request: Request, saved_id: int = None):
             .back-link {{ display: inline-block; margin-bottom: 10px; color: #0f4c81; text-decoration: none; font-weight: bold; font-size: 13px; }}
             .test-search {{ margin-bottom: 6px; padding: 7px; font-size: 13px; border: 1px solid #cbd5e1; border-radius: 4px; width: 100%; box-sizing: border-box; }}
             .test-box {{ border: 1px solid #cbd5e1; padding: 10px; max-height: 120px; overflow-y: auto; border-radius: 5px; background: #fafafa; }}
+            .selected-box {{ margin-top: 8px; border: 1px solid #bfdbfe; background: #eff6ff; border-radius: 6px; padding: 8px 10px; }}
+            .selected-head {{ display: flex; justify-content: space-between; align-items: center; font-size: 12.5px; font-weight: bold; color: #0f4c81; margin-bottom: 6px; }}
+            .selected-head a {{ font-size: 12px; color: #c0392b; cursor: pointer; text-decoration: none; font-weight: bold; }}
+            .selected-list {{ display: flex; flex-wrap: wrap; gap: 6px; max-height: 110px; overflow-y: auto; }}
+            .sel-chip {{ background: #0f4c81; color: #fff; border-radius: 14px; padding: 3px 6px 3px 11px; font-size: 12.5px; display: inline-flex; align-items: center; gap: 6px; }}
+            .sel-chip button {{ background: rgba(255,255,255,0.25); color: #fff; border: none; border-radius: 50%; width: 18px; height: 18px; line-height: 16px; font-size: 13px; cursor: pointer; padding: 0; }}
+            .sel-chip button:hover {{ background: #e74c3c; }}
+            .sel-empty {{ font-size: 12.5px; color: #64748b; font-style: italic; }}
         </style>
     </head>
     <body>
@@ -3499,6 +3579,15 @@ def add_patient_page(request: Request, saved_id: int = None):
                     <div class="test-box" id="testContainer">
                         {test_checkboxes}
                     </div>
+                    <div class="selected-box">
+                        <div class="selected-head">
+                            <span>&#10003; Selected Tests (<span id="selCount">0</span>)</span>
+                            <a onclick="clearAllTests()">Clear all</a>
+                        </div>
+                        <div class="selected-list" id="selectedTestsList">
+                            <span class="sel-empty">No tests selected yet.</span>
+                        </div>
+                    </div>
                 </div>
 
                 <button type="submit" class="btn-save">Save & Register Patient</button>
@@ -3577,7 +3666,44 @@ def add_patient_page(request: Request, saved_id: int = None):
                 }}
             }}
 
-            window.onload = autoSelectGender;
+            // Selected-tests summary: always shows every ticked test (even ones
+            // currently hidden by the search box) so nothing is missed before saving.
+            function updateSelectedTests() {{
+                const boxes = document.querySelectorAll('#testContainer input[name="test_ids"]:checked');
+                const list = document.getElementById("selectedTestsList");
+                document.getElementById("selCount").textContent = boxes.length;
+                list.innerHTML = "";
+                if (boxes.length === 0) {{
+                    const empty = document.createElement("span");
+                    empty.className = "sel-empty";
+                    empty.textContent = "No tests selected yet.";
+                    list.appendChild(empty);
+                    return;
+                }}
+                boxes.forEach(cb => {{
+                    const chip = document.createElement("span");
+                    chip.className = "sel-chip";
+                    const label = document.createElement("span");
+                    label.textContent = cb.closest("label").textContent.trim();
+                    const x = document.createElement("button");
+                    x.type = "button";
+                    x.title = "Remove";
+                    x.innerHTML = "&times;";
+                    x.onclick = () => {{ cb.checked = false; updateSelectedTests(); }};
+                    chip.appendChild(label);
+                    chip.appendChild(x);
+                    list.appendChild(chip);
+                }});
+            }}
+
+            function clearAllTests() {{
+                document.querySelectorAll('#testContainer input[name="test_ids"]').forEach(cb => cb.checked = false);
+                updateSelectedTests();
+            }}
+
+            document.getElementById("testContainer").addEventListener("change", updateSelectedTests);
+
+            window.onload = function() {{ autoSelectGender(); updateSelectedTests(); }};
         </script>
     </body>
     </html>
@@ -5851,6 +5977,10 @@ def test_entry_page(patient_id: int, test_id: int):
         </form>
         """
 
+    _fld_style = "width:100%; padding:8px 10px; border:1px solid #cbd5e1; border-radius:6px; font-size:13px; box-sizing:border-box;"
+    doctor_select_html = _build_doctor_select_html(cursor, p_doctor, "patient_doctor", "patient_doctor_manual", _fld_style)
+    center_select_html = _build_center_select_html(cursor, p_center_display, "patient_center", _fld_style)
+
     conn.close()
 
     patient_edit_html = f"""
@@ -5890,12 +6020,12 @@ def test_entry_page(patient_id: int, test_id: int):
                     <input type="text" name="patient_age" value="{p_age_display}" style="width:100%; padding:8px 10px; border:1px solid #cbd5e1; border-radius:6px; font-size:13px; box-sizing:border-box;">
                 </div>
                 <div style="flex:1; min-width:150px;">
-                    <label style="display:block; font-size:12px; font-weight:600; color:#475569; margin-bottom:4px;">Doctor</label>
-                    <input type="text" name="patient_doctor" value="{p_doctor}" style="width:100%; padding:8px 10px; border:1px solid #cbd5e1; border-radius:6px; font-size:13px; box-sizing:border-box;">
+                    <label style="display:block; font-size:12px; font-weight:600; color:#475569; margin-bottom:4px;">Referred By</label>
+                    {doctor_select_html}
                 </div>
                 <div style="flex:1; min-width:150px;">
                     <label style="display:block; font-size:12px; font-weight:600; color:#475569; margin-bottom:4px;">Center</label>
-                    <input type="text" name="patient_center" value="{p_center_display}" style="width:100%; padding:8px 10px; border:1px solid #cbd5e1; border-radius:6px; font-size:13px; box-sizing:border-box;">
+                    {center_select_html}
                 </div>
             </div>
             <button type="submit" style="background:#0f4c81; color:white; border:none; padding:8px 18px; border-radius:6px; font-weight:600; font-size:13px; cursor:pointer;">
@@ -6007,7 +6137,7 @@ def test_entry_page(patient_id: int, test_id: int):
 # 3. BACKEND ACTION ENDPOINTS (Saving & Updates)
 # -------------------------------------------------------------
 @app.post("/update-patient-info/{patient_id}")
-def update_patient_info(request: Request, patient_id: int, patient_title: str = Form(...), patient_name: str = Form(...), patient_phone: str = Form(None), patient_doctor: str = Form(None), patient_age: str = Form(None), patient_center: str = Form(None), patient_gender: str = Form(None), test_id: int = Form(None)):
+def update_patient_info(request: Request, patient_id: int, patient_title: str = Form(...), patient_name: str = Form(...), patient_phone: str = Form(None), patient_doctor: str = Form(None), patient_doctor_manual: str = Form(None), patient_age: str = Form(None), patient_center: str = Form(None), patient_gender: str = Form(None), test_id: int = Form(None)):
     if not user_can(request, "can_edit_patients"):
         return render_locked_page("Edit Patient Details")
 
@@ -6017,12 +6147,21 @@ def update_patient_info(request: Request, patient_id: int, patient_title: str = 
     # reference-range logic relies on. Writing the raw string ("3M") into
     # age_years used to break every paediatric reference range.
     p_years, p_months, p_days, _p_ok = parse_age_components(patient_age)
+    # Doctor is stored as the doctor CODE (commission/reports join on it); a
+    # manually typed doctor is stored as the typed name.
+    patient_doctor = _resolve_doctor_form_value(patient_doctor, patient_doctor_manual)
     try:
+        # This form has no phone field - keep the saved phone number instead of
+        # overwriting it with NULL.
+        if patient_phone is None:
+            cursor.execute("SELECT phone FROM patients WHERE id = ?", (patient_id,))
+            _phone_row = cursor.fetchone()
+            patient_phone = _phone_row[0] if _phone_row else None
         cursor.execute("""
             UPDATE patients 
-            SET title = ?, name = ?, phone = ?, doctor = ?, age_years = ?, age_months = ?, age_days = ?, age = ?, center = ?, gender = ?
+            SET title = ?, name = ?, phone = ?, doctor = ?, age_years = ?, age_months = ?, age_days = ?, age = ?, center = ?, collecting_center = ?, gender = ?
             WHERE id = ?
-        """, (patient_title, patient_name, patient_phone, patient_doctor, p_years, p_months, p_days, p_years, patient_center, patient_gender, patient_id))
+        """, (patient_title, patient_name, patient_phone, patient_doctor, p_years, p_months, p_days, p_years, patient_center, patient_center, patient_gender, patient_id))
         conn.commit()
     except Exception as e:
         try:
@@ -6437,6 +6576,9 @@ def patient_results(request: Request, patient_id: int, updated: Optional[str] = 
     else:
         categories_html = '<div style="padding: 24px; text-align: center; color: #94a3b8; background: white; border-radius: 8px; border: 1px solid #e2e8f0;">No tests assigned for this patient.</div>'
 
+    doctor_select_html = _build_doctor_select_html(cursor, p_doctor, "doctor", "doctor_manual", "")
+    center_select_html = _build_center_select_html(cursor, p_center, "center", "")
+
     conn.close()
 
     is_verified = (total_tests > 0 and completed_count == total_tests)
@@ -6579,12 +6721,12 @@ def patient_results(request: Request, patient_id: int, updated: Optional[str] = 
                             </div>
                         </div>
                         <div class="form-group">
-                            <label>Doctor</label>
-                            <input type="text" name="doctor" value="{p_doctor}" placeholder="Doctor name">
+                            <label>Referred By (Doctor)</label>
+                            {doctor_select_html}
                         </div>
                         <div class="form-group">
                             <label>Center / Branch</label>
-                            <input type="text" name="center" value="{p_center}" placeholder="Center name">
+                            {center_select_html}
                         </div>
                         <button type="submit" class="btn-save"><i class="fa-solid fa-floppy-disk"></i> Save Patient Info</button>
                     </form>
@@ -6637,7 +6779,7 @@ async def update_patient_details(request: Request):
         age_raw = (form_data.get("age") or "").strip()
         gender = (form_data.get("gender") or "").strip()
         phone = (form_data.get("phone") or "").strip()
-        doctor = (form_data.get("doctor") or "").strip()
+        doctor = _resolve_doctor_form_value(form_data.get("doctor"), form_data.get("doctor_manual"))
         center = (form_data.get("center") or "").strip()
 
         if not name:
@@ -9135,6 +9277,7 @@ def sales_analytics_page(
         cursor.execute(f"""
             SELECT p.doctor as doctor_code, COALESCE(d.name, p.doctor, 'Not Specified') as doctor_name,
                    COUNT(DISTINCT p.id) as patient_count,
+                   COUNT(pat.id) as tests_count,
                    SUM(COALESCE(t.price, 0)) as revenue,
                    COALESCE(d.commission_rate, 0) as commission_rate
             FROM patients p
@@ -9167,6 +9310,25 @@ def sales_analytics_page(
         center_summary_rows = cursor.fetchall()
     except Exception:
         center_summary_rows = []
+
+    # ---- Test-wise detail (one row per test performed, cancelled bills excluded) ----
+    test_detail_rows = []
+    try:
+        cursor.execute(f"""
+            SELECT t.id as test_id, t.test_name, COALESCE(t.price, 0) as price,
+                   p.id as patient_id, p.title, p.name, p.created_at, p.manual_bill_no,
+                   COALESCE(d.name, p.doctor, 'Not Specified') as doctor_name,
+                   COALESCE(p.center, p.collecting_center, 'Main Branch') as center_name
+            FROM patients p
+            JOIN patient_assigned_tests pat ON pat.patient_id = p.id
+            JOIN tests t ON t.id = pat.test_id
+            LEFT JOIN doctors d ON d.code = p.doctor
+            {where_sql}
+            ORDER BY t.test_name COLLATE NOCASE, p.id DESC
+        """, where_params)
+        test_detail_rows = cursor.fetchall()
+    except Exception:
+        test_detail_rows = []
 
     # ---- Cancelled bills (dedicated audit tab) ----
     cancelled_rows = []
@@ -9248,7 +9410,7 @@ def sales_analytics_page(
             body_rows += f"""
             <tr style="background: rgba(15,76,129,0.10);">
                 <td colspan="7" style="padding:10px; border-bottom:1px solid var(--border-color); font-weight:bold; color:#0f4c81;">
-                    {doc_label} ({doc_code}) &mdash; {r['patient_count']} patient(s) &middot; Revenue: LKR {revenue:,.2f} &middot; Commission {rate:.1f}%: LKR {commission:,.2f}
+                    {doc_label} ({doc_code}) &mdash; {r['patient_count']} patient(s) &middot; {r['tests_count']} test(s) &middot; Revenue: LKR {revenue:,.2f} &middot; Commission {rate:.1f}%: LKR {commission:,.2f}
                 </td>
             </tr>
             """
@@ -9305,6 +9467,84 @@ def sales_analytics_page(
         <tr style="font-weight:bold; background: rgba(15,76,129,0.06);">
             <td colspan="6" style="padding:10px; text-align:right;">TOTAL BILLING (LKR)</td>
             <td style="padding:10px; text-align:right;">{total_billing:,.2f}</td>
+        </tr>
+        """
+
+    elif view == "test":
+        table_title = "Test-wise Count & Detailed Report"
+        table_header_html = "<th>Date</th><th>Invoice/Lab No</th><th>Patient Name</th><th>Test</th><th>Doctor</th><th>Center</th><th style='text-align:right;'>Price (LKR)</th>"
+        body_rows = ""
+        grouped_tests = {}
+        for _r in test_detail_rows:
+            grouped_tests.setdefault((_r["test_id"], _r["test_name"]), []).append(_r)
+        total_test_count = 0
+        total_test_amount = 0.0
+        # Summary of every test first (count + revenue), then the details below.
+        summary_rows_html = ""
+        for (_tid, _tname), _items in sorted(grouped_tests.items(), key=lambda kv: (-len(kv[1]), str(kv[0][1]).lower())):
+            _amt = sum((i["price"] or 0) for i in _items)
+            summary_rows_html += f"""
+            <tr>
+                <td colspan="3" style="padding:7px 10px; border-bottom:1px solid var(--border-color); font-weight:bold;">{html.escape(str(_tname or ''))}</td>
+                <td style="padding:7px 10px; border-bottom:1px solid var(--border-color); text-align:center; font-weight:bold;">{len(_items)}</td>
+                <td colspan="2" style="padding:7px 10px; border-bottom:1px solid var(--border-color); color: var(--text-muted);">time(s) performed</td>
+                <td style="padding:7px 10px; border-bottom:1px solid var(--border-color); text-align:right;">{_amt:,.2f}</td>
+            </tr>
+            """
+        if summary_rows_html:
+            body_rows += f"""
+            <tr style="background:#0f4c81;">
+                <td colspan="3" style="padding:9px 10px; color:white; font-weight:bold;">TEST SUMMARY</td>
+                <td style="padding:9px 10px; color:white; font-weight:bold; text-align:center;">Count</td>
+                <td colspan="2" style="padding:9px 10px;"></td>
+                <td style="padding:9px 10px; color:white; font-weight:bold; text-align:right;">Amount (LKR)</td>
+            </tr>
+            {summary_rows_html}
+            <tr><td colspan="7" style="padding:10px;"></td></tr>
+            """
+        for (_tid, _tname), _items in sorted(grouped_tests.items(), key=lambda kv: str(kv[0][1]).lower()):
+            _amt = sum((i["price"] or 0) for i in _items)
+            total_test_count += len(_items)
+            total_test_amount += _amt
+            body_rows += f"""
+            <tr style="background: rgba(15,76,129,0.10);">
+                <td colspan="7" style="padding:10px; border-bottom:1px solid var(--border-color); font-weight:bold; color:#0f4c81;">
+                    {html.escape(str(_tname or ''))} &mdash; {len(_items)} time(s) performed &middot; Revenue: LKR {_amt:,.2f}
+                </td>
+            </tr>
+            """
+            for i in _items:
+                _ref = f"PRI-{i['patient_id']:04d}"
+                _disp = f"{_ref} / {i['manual_bill_no']}" if i["manual_bill_no"] else _ref
+                _date = str(i["created_at"] or "").split(" ")[0].split("T")[0]
+                _pname = f"{i['title'] or ''} {i['name'] or ''}".strip()
+                body_rows += f"""
+                <tr>
+                    <td style="padding:8px 10px; border-bottom:1px solid var(--border-color);">{_date}</td>
+                    <td style="padding:8px 10px; border-bottom:1px solid var(--border-color);">{_disp}</td>
+                    <td style="padding:8px 10px; border-bottom:1px solid var(--border-color); font-weight:bold;">{html.escape(_pname)}</td>
+                    <td style="padding:8px 10px; border-bottom:1px solid var(--border-color);">{html.escape(str(_tname or ''))}</td>
+                    <td style="padding:8px 10px; border-bottom:1px solid var(--border-color);">{html.escape(i['doctor_name'] or 'Not Specified')}</td>
+                    <td style="padding:8px 10px; border-bottom:1px solid var(--border-color);">{html.escape(i['center_name'] or 'Main Branch')}</td>
+                    <td style="padding:8px 10px; border-bottom:1px solid var(--border-color); text-align:right;">{(i['price'] or 0):,.2f}</td>
+                </tr>
+                """
+            body_rows += f"""
+            <tr style="font-weight:bold; background: rgba(15,76,129,0.04);">
+                <td colspan="6" style="padding:8px 10px; text-align:right; border-bottom:2px solid var(--border-color);">Subtotal &mdash; {html.escape(str(_tname or ''))} ({len(_items)})</td>
+                <td style="padding:8px 10px; text-align:right; border-bottom:2px solid var(--border-color);">{_amt:,.2f}</td>
+            </tr>
+            """
+        if not grouped_tests:
+            body_rows = '<tr><td colspan="7" style="padding:20px; text-align:center; color: var(--text-muted);">No tests found for the selected filters.</td></tr>'
+        footer_html = f"""
+        <tr style="font-weight:bold; background: rgba(15,76,129,0.06);">
+            <td colspan="6" style="padding:10px; text-align:right;">TOTAL TESTS PERFORMED</td>
+            <td style="padding:10px; text-align:right;">{total_test_count}</td>
+        </tr>
+        <tr style="font-weight:bold; background: rgba(15,76,129,0.06);">
+            <td colspan="6" style="padding:10px; text-align:right;">TOTAL AMOUNT (LKR)</td>
+            <td style="padding:10px; text-align:right;">{total_test_amount:,.2f}</td>
         </tr>
         """
 
@@ -9456,6 +9696,7 @@ def sales_analytics_page(
                 <a href="{_view_link('table')}" class="tab-link {'active' if view == 'table' else ''}">📋 Sales Table</a>
                 <a href="{_view_link('doctor')}" class="tab-link {'active' if view == 'doctor' else ''}">👨‍⚕️ Doctor-wise Details</a>
                 <a href="{_view_link('center')}" class="tab-link {'active' if view == 'center' else ''}">🏥 Center-wise Details</a>
+                <a href="{_view_link('test')}" class="tab-link {'active' if view == 'test' else ''}">🧪 Test-wise Count</a>
                 <a href="{_view_link('cancelled')}" class="tab-link cancelled-tab {'active' if view == 'cancelled' else ''}">🚫 Cancelled Invoices</a>
             </div>
 
