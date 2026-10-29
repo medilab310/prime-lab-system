@@ -9,6 +9,7 @@ import secrets
 import hashlib
 import base64
 import hmac
+import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
 from urllib.parse import quote
@@ -330,6 +331,87 @@ async def lifespan(app: FastAPI):
     init_db()
     seed_standard_tests_and_parameters()
     yield
+
+# --- Server-side session store + login rate limiting (additive) ---
+# SESSIONS maps an HttpOnly session_token cookie value to the verified
+# identity. The legacy username/role/permissions cookies remain set for
+# backwards compatibility with existing JS, but protected routes now
+# require a server-side session that JavaScript cannot forge.
+SESSIONS = {}
+_SESSIONS_LOCK = threading.Lock()
+SESSION_TTL_SECONDS = 12 * 3600  # opportunistically pruned after 12h
+_SESSION_SWEEP_COUNTER = 0
+
+# FAILED_LOGINS keyed by (client_ip, username) -> [first_failure_ts, count]
+FAILED_LOGINS = {}
+_FAILED_LOGINS_LOCK = threading.Lock()
+RATE_LIMIT_MAX_FAILURES = 5
+RATE_LIMIT_WINDOW_SECONDS = 15 * 60
+
+# Paths that never require a server-side session: login/logout, public QR
+# reports, shared reports, static assets, and the letterhead/logo/signature
+# images referenced by report HTML. Anything reachable from the login page
+# or a public/shared report link stays open.
+PUBLIC_PATH_PREFIXES = (
+    "/login",
+    "/logout",
+    "/public-report/",
+    "/shared-report/",
+    "/static/",
+    "/letterhead.png",
+    "/logo.png",
+    "/signature.png",
+    "/bg-lab.png",
+    "/favicon.ico",
+)
+
+# Printable report HTML must render byte-identical for PDF/print correctness,
+# so the UI design-system CSS + toast banner are never injected on these.
+UI_INJECTION_SKIP_PREFIXES = (
+    "/public-report/",
+    "/shared-report/",
+    "/print-report/",
+    "/report-download/",
+    "/report-view/",
+    "/report-letterhead-preview/",
+)
+
+
+def _is_public_path(path: str) -> bool:
+    if path == "/":
+        return True
+    return path.startswith(PUBLIC_PATH_PREFIXES)
+
+
+def _prune_expired_sessions_locked() -> None:
+    """Caller must hold _SESSIONS_LOCK. Sweeps the store every 25 lookups."""
+    global _SESSION_SWEEP_COUNTER
+    _SESSION_SWEEP_COUNTER += 1
+    if _SESSION_SWEEP_COUNTER % 25 != 0:
+        return
+    now = time.time()
+    expired = [
+        t for t, e in SESSIONS.items()
+        if now - e.get("created_at", 0) > SESSION_TTL_SECONDS
+    ]
+    for t in expired:
+        SESSIONS.pop(t, None)
+
+
+def _get_session(token):
+    """Return the session dict for a token, or None if missing/expired."""
+    if not token:
+        return None
+    with _SESSIONS_LOCK:
+        _prune_expired_sessions_locked()
+        entry = SESSIONS.get(token)
+        if entry is None:
+            return None
+        if time.time() - entry.get("created_at", 0) > SESSION_TTL_SECONDS:
+            SESSIONS.pop(token, None)
+            return None
+        return entry
+
 
 app = FastAPI(lifespan=lifespan)
 
@@ -782,6 +864,85 @@ PUBLIC_REPORT_HEADERS = {
     "X-Content-Type-Options": "nosniff",
 }
 
+# Shared UI design system (additive). Injected into app-chrome HTML pages
+# only (never into printable/public reports). Element-level selectors with
+# no !important, so existing inline styles continue to win.
+UI_DESIGN_SYSTEM_CSS = """
+<style>
+:root {
+  --primary: #0d47a1;
+  --primary-light: #1976d2;
+  --primary-dark: #08306b;
+  --accent: #00acc1;
+  --bg: #f4f6f9;
+  --surface: #ffffff;
+  --text: #1f2937;
+  --border: #e2e8f0;
+  --radius: 10px;
+  --shadow: 0 2px 8px rgba(13, 71, 161, 0.10);
+  --font-stack: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+html { box-sizing: border-box; }
+*, *::before, *::after { box-sizing: inherit; }
+body { font-family: var(--font-stack); background: var(--bg); color: var(--text); margin: 0; }
+button, input, select, textarea { font-family: inherit; font-size: inherit; }
+input[type="text"], input[type="password"], input[type="number"], input[type="date"],
+input[type="tel"], input[type="email"], select, textarea { border-radius: var(--radius); }
+button, input[type="submit"], input[type="button"] { border-radius: var(--radius); cursor: pointer; }
+table { border-collapse: collapse; }
+a { color: var(--primary); }
+.app-toast { position: relative; padding: 12px 44px 12px 16px; margin: 0; border-radius: var(--radius);
+  font-weight: 500; box-shadow: var(--shadow); }
+.app-toast--success { background: #e8f5e9; color: #1b5e20; border: 1px solid #a5d6a7; }
+.app-toast--error { background: #ffebee; color: #b71c1c; border: 1px solid #ef9a9a; }
+.app-toast-close { position: absolute; right: 12px; top: 50%; transform: translateY(-50%);
+  cursor: pointer; font-size: 18px; line-height: 1; }
+</style>
+""".strip()
+
+
+def _inject_ui_design_system(body_text: str, request: Request) -> str:
+    """Inject the shared CSS into <head> and a toast banner (from ?msg=,
+    ?updated=, ?error=) right after <body>. Best-effort: if no <head>/<body>
+    tag is present, that injection is skipped. Caller skips printable
+    report paths and redirects before calling this."""
+    if re.search(r"<head[^>]*>", body_text, re.IGNORECASE):
+        body_text = re.sub(
+            r"<head[^>]*>",
+            lambda m: m.group(0) + UI_DESIGN_SYSTEM_CSS,
+            body_text,
+            count=1,
+            flags=re.IGNORECASE,
+        )
+
+    toast_text = None
+    toast_type = None
+    _err = request.query_params.get("error")
+    _msg = request.query_params.get("msg") or request.query_params.get("updated")
+    if _err:
+        toast_text = _err
+        toast_type = "error"
+    elif _msg:
+        toast_text = _msg
+        toast_type = "success"
+
+    if toast_text and re.search(r"<body[^>]*>", body_text, re.IGNORECASE):
+        safe = html.escape(toast_text)
+        banner = (
+            f'<div class="app-toast app-toast--{toast_type}" onclick="this.remove()">'
+            f"{safe}"
+            f'<span class="app-toast-close" onclick="this.parentElement.remove()">&times;</span>'
+            f"</div>"
+        )
+        body_text = re.sub(
+            r"<body[^>]*>",
+            lambda m: m.group(0) + banner,
+            body_text,
+            count=1,
+            flags=re.IGNORECASE,
+        )
+    return body_text
+
 
 @app.middleware("http")
 async def inject_logout_sync(request: Request, call_next):
@@ -802,6 +963,13 @@ async def inject_logout_sync(request: Request, call_next):
     if body is not None and "text/html" in content_type:
         try:
             body_text = body.decode("utf-8")
+            # Additive UI unification: inject design-system CSS + toast
+            # banner on app-chrome pages only. Redirects, streaming/PDF
+            # responses (body is None), and printable/public reports are
+            # skipped so their rendered output is unchanged.
+            _is_redirect = 300 <= getattr(response, "status_code", 0) < 400
+            if not _is_redirect and not request.url.path.startswith(UI_INJECTION_SKIP_PREFIXES):
+                body_text = _inject_ui_design_system(body_text, request)
             marker = "</body>"
             if marker in body_text.lower():
                 idx = body_text.lower().rfind(marker)
@@ -817,11 +985,42 @@ async def inject_logout_sync(request: Request, call_next):
 
     return response
 
+
+@app.middleware("http")
+async def require_server_session(request: Request, call_next):
+    # Decorated AFTER inject_logout_sync, so Starlette runs this INNERMOST
+    # (first on request, last on response). A 303/401 here short-circuits
+    # the body-injection middleware above. OPTIONS and public paths pass
+    # through without a session.
+    if request.method == "OPTIONS":
+        return await call_next(request)
+
+    if _is_public_path(request.url.path):
+        return await call_next(request)
+
+    session = _get_session(request.cookies.get("session_token"))
+    if session is None:
+        accept = request.headers.get("accept", "")
+        if request.url.path.startswith("/api/") or "application/json" in accept:
+            return StarletteResponse(
+                content=b'{"detail":"Authentication required"}',
+                status_code=401,
+                media_type="application/json",
+            )
+        return RedirectResponse(url="/login", status_code=303)
+
+    return await call_next(request)
+
 # 2. Logout Route
 @app.get("/logout")
-def logout():
+def logout(request: Request):
     # The logout page removes the shared auth cookies and writes a
     # localStorage event.  Other tabs receive the event immediately.
+    # Additive: also invalidate the server-side session.
+    _logout_token = request.cookies.get("session_token")
+    if _logout_token:
+        with _SESSIONS_LOCK:
+            SESSIONS.pop(_logout_token, None)
     response = HTMLResponse(
         content="""
         <!DOCTYPE html>
@@ -842,6 +1041,7 @@ def logout():
     response.delete_cookie("username")
     response.delete_cookie("role")
     response.delete_cookie("permissions")
+    response.delete_cookie("session_token")
     return response
 
 # -------------------------------------------------------------
@@ -927,15 +1127,20 @@ async def login_post(request: Request):
     form_data = await request.form()
     username = form_data.get("username", "").strip()
     password = form_data.get("password", "").strip()
-    
-    # 1. Default Admin Check
-    if username == "admin" and password == "1234":
-        resp = RedirectResponse(url="/dashboard", status_code=303)
-        resp.set_cookie(key="username", value="admin")
-        resp.set_cookie(key="role", value="owner")
-        resp.set_cookie(key="permissions", value="")  # Owner bypasses checks entirely
-        return resp
-    
+
+    # Additive login rate limiting: block (client_ip, username) after 5
+    # failures within a 15-minute window.
+    client_ip = request.client.host if request.client else "unknown"
+    rl_key = (client_ip, username)
+    with _FAILED_LOGINS_LOCK:
+        _rl_entry = FAILED_LOGINS.get(rl_key)
+        if _rl_entry is not None:
+            _rl_first_ts, _rl_count = _rl_entry
+            if (time.time() - _rl_first_ts < RATE_LIMIT_WINDOW_SECONDS
+                    and _rl_count >= RATE_LIMIT_MAX_FAILURES):
+                _rl_msg = "Too many failed login attempts. Please try again in 15 minutes."
+                return RedirectResponse(url=f"/login?error={quote(_rl_msg)}", status_code=303)
+
     # 2. Database Check
     try:
         conn = get_db_connection()
@@ -984,12 +1189,41 @@ async def login_post(request: Request):
             resp.set_cookie(key="username", value=username)
             resp.set_cookie(key="role", value=user_role)
             resp.set_cookie(key="permissions", value=user_permissions)
+            # Additive: clear rate-limit state and create a server-side
+            # session. The three legacy cookies above are kept byte-identical
+            # for backwards compatibility with existing JS.
+            with _FAILED_LOGINS_LOCK:
+                FAILED_LOGINS.pop(rl_key, None)
+            _session_token = secrets.token_urlsafe(32)
+            with _SESSIONS_LOCK:
+                SESSIONS[_session_token] = {
+                    "username": username,
+                    "role": user_role,
+                    "permissions": user_permissions,
+                    "created_at": time.time(),
+                }
+            resp.set_cookie(
+                key="session_token",
+                value=_session_token,
+                httponly=True,
+                samesite="strict",
+                secure=False,  # set secure=True under HTTPS
+            )
             return resp
 
         conn.close()
     except Exception as e:
         pass
     
+    # Additive: record this failed login for rate limiting.
+    with _FAILED_LOGINS_LOCK:
+        _rl_entry = FAILED_LOGINS.get(rl_key)
+        _now = time.time()
+        if _rl_entry is None or (_now - _rl_entry[0] > RATE_LIMIT_WINDOW_SECONDS):
+            FAILED_LOGINS[rl_key] = [_now, 1]
+        else:
+            _rl_entry[1] += 1
+
     # වැරදි නම් එරර් එකක් සමඟ නැවත ලොගින් පේජ් එකටම යැවීම
     msg = "Invalid Username or Password!"
     return RedirectResponse(url=f"/login?error={msg}", status_code=303)
