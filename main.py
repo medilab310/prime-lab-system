@@ -726,7 +726,14 @@ def user_has_access(user: dict, permission_key: str) -> bool:
 
     Legacy cookie-based helper, kept so existing call sites keep working.
     Prefer user_can(request, key) for new checks.
+
+    FIX: the built-in super admin always passes, regardless of what role is
+    stored in the DB or cookie. Without this, if the admin row's role column
+    is missing/NULL (common on databases created before the role UPDATE was
+    added), every cookie-based permission check fails with Access Denied.
     """
+    if (user.get("username") or "").strip().lower() == PROTECTED_ADMIN_USERNAME:
+        return True
     role_lower = (user.get("role") or "").strip().lower()
     if role_lower in FULL_ACCESS_ROLES:
         return True
@@ -1181,8 +1188,16 @@ async def login_post(request: Request):
             conn.close()
 
             # Role එකක් නැත්නම් default 'MLT' විදිහට ගන්නවා
-            user_role = user["role"] if "role" in user.keys() and user["role"] else "MLT"
-            user_permissions = user["permissions"] if "permissions" in user.keys() and user["permissions"] else ""
+            # The built-in super admin always gets owner role, even if the
+            # users row's role column is NULL/missing (databases created before
+            # the role-setting UPDATE existed). Without this, admin logs in
+            # with role=MLT and every permission check returns Access Denied.
+            if username.strip().lower() == PROTECTED_ADMIN_USERNAME:
+                user_role = "owner"
+                user_permissions = ""
+            else:
+                user_role = user["role"] if "role" in user.keys() and user["role"] else "MLT"
+                user_permissions = user["permissions"] if "permissions" in user.keys() and user["permissions"] else ""
             
             # හැමෝම Dashboard එකට යවනවා සහ Cookies සෙට් කරනවා
             resp = RedirectResponse(url="/dashboard", status_code=303)
