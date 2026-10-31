@@ -1634,74 +1634,98 @@ def root():
 
 @app.get("/login", response_class=HTMLResponse)
 def login_page(error: str = ""):
-    error_html = f"<p style='color: #e74c3c; font-size: 13px; text-align: center; margin-bottom: 15px;'>{error}</p>" if error else ""
-    return f"""
-    <!DOCTYPE html>
-    <html lang="en">
-    <head>
-        <title>PRIME MEDICAL LABORATORY - Login</title>
-        <style>
-            body {{ 
-                font-family: Arial, sans-serif; 
-                margin: 0; 
-                min-height: 100vh; 
-                display: flex; 
-                justify-content: center; 
-                align-items: center; 
-                /* Full-screen medical background photo with a dark-blue
-                   gradient overlay layered on top of it (not a separate
-                   div - the gradient is just the first background-image
-                   layer, painted over the photo beneath it). Swap the
-                   url() below for your own asset at any time (e.g. a
-                   licensed Unsplash photo URL) - everything else in this
-                   rule stays the same. */
-                background-image: linear-gradient(135deg, rgba(14, 53, 90, 0.85), rgba(10, 30, 55, 0.90)), url('/bg-lab.png');
-                background-size: cover; 
-                background-position: center; 
-                background-repeat: no-repeat; 
-                background-attachment: fixed; 
-                background-color: #0a1e37; /* fallback tone if the image is missing/still loading */
-            }}
-            .login-card {{ 
-                background: white; 
-                padding: 30px; 
-                border-radius: 12px; 
-                box-shadow: 0 15px 35px rgba(0,0,0,0.25); 
-                width: 400px; 
-                border-top: 5px solid #0f4c81; 
-            }}
-            .login-logo {{ display: block; width: 180px; height: 180px; object-fit: contain; margin: 0 auto 12px auto; }}
-            h2 {{ color: #0f4c81; text-align: center; margin-bottom: 5px; font-size: 20px; }}
-            p.sub {{ text-align: center; color: #64748b; font-size: 12px; margin-bottom: 20px; }}
-            .form-group {{ margin-bottom: 15px; display: flex; flex-direction: column; gap: 5px; }}
-            label {{ font-size: 12px; font-weight: bold; color: #64748b; }}
-            input {{ padding: 10px; border: 1px solid #cbd5e1; border-radius: 5px; outline: none; font-size: 14px; background: #fff; color: #0f172a; }}
-            input:focus {{ border-color: #0f4c81; box-shadow: 0 0 0 3px rgba(15, 76, 129, 0.12); }}
-            .btn-login {{ background: #0f4c81; color: white; border: none; padding: 10px; border-radius: 5px; font-weight: bold; cursor: pointer; width: 100%; margin-top: 10px; font-size: 14px; }}
-            .btn-login:hover {{ background: #0c3d6d; }}
-        </style>
-    </head>
-    <body>
-        <div class="login-card">
-            <img src="/logo.png" alt="Prime Medical Laboratory Logo" class="login-logo">
-            <h2>PRIME MEDICAL LABORATORY</h2>
-            <p class="sub">Sign in to your account</p>
-            {error_html}
-            <form method="POST" action="/login">
-                <div class="form-group">
-                    <label>Username</label>
-                    <input type="text" name="username" required placeholder="Enter username">
-                </div>
-                <div class="form-group">
-                    <label>Password</label>
-                    <input type="password" name="password" required placeholder="Enter password">
-                </div>
-                <button type="submit" class="btn-login">Login</button>
-            </form>
+    error_html = (
+        f'<div class="err"><i class="fa-solid fa-circle-exclamation"></i> {html.escape(error)}</div>'
+        if error else ""
+    )
+    page = """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PRIME MEDICAL LABORATORY - Login</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+<script>
+  (function () { try { var t = localStorage.getItem('lab_theme'); if (t && t !== 'light') document.documentElement.setAttribute('data-theme', t); } catch (e) {} })();
+</script>
+<style>
+  :root { --a1:#0f3b8f; --a2:#0d47a1; --accent:#0d47a1; --accent-dark:#08306b; --soft:#dce8fb; --ov1:rgba(14,53,90,.85); --ov2:rgba(10,30,55,.90); --bgc:#0a1e37; }
+  [data-theme="dark"] { --a1:#0d1840; --a2:#111c44; --accent:#38bdf8; --accent-dark:#0ea5e9; --soft:#1b2a5e; --ov1:rgba(8,14,40,.90); --ov2:rgba(5,9,28,.94); --bgc:#050a1c; }
+  [data-theme="emerald"] { --a1:#064e3b; --a2:#065f46; --accent:#065f46; --accent-dark:#044e3a; --soft:#d3f3e2; --ov1:rgba(4,60,45,.86); --ov2:rgba(3,38,30,.92); --bgc:#032a20; }
+  * { box-sizing: border-box; }
+  body { margin:0; min-height:100vh; display:flex; justify-content:center; align-items:center; padding:20px;
+         font-family:'Segoe UI',system-ui,Roboto,sans-serif;
+         background-image: linear-gradient(135deg, var(--ov1), var(--ov2)), url('/bg-lab.png');
+         background-size:cover; background-position:center; background-repeat:no-repeat; background-attachment:fixed; background-color:var(--bgc); }
+  .login-card { width:100%; max-width:420px; background:#fff; border-radius:18px; overflow:hidden; box-shadow:0 20px 50px rgba(0,0,0,.35); }
+  .card-top { background:linear-gradient(90deg,var(--a1),var(--a2)); padding:22px 24px 18px; text-align:center; color:#fff; }
+  .login-logo { display:block; width:180px; height:180px; object-fit:contain; margin:0 auto 10px; background:#fff; border-radius:50%; padding:10px; }
+  .card-top h2 { margin:0; font-size:19px; font-weight:800; letter-spacing:.5px; }
+  .card-top p { margin:4px 0 0; font-size:12.5px; opacity:.9; }
+  .card-body { padding:26px 28px 28px; }
+  .card-body h3 { margin:0 0 4px; color:#12296b; font-size:18px; }
+  [data-theme="emerald"] .card-body h3 { color:#064e3b; }
+  .sub { margin:0 0 18px; color:#64748b; font-size:13px; }
+  .err { background:#fee2e2; color:#b91c1c; border:1px solid #fecaca; border-radius:10px; padding:10px 12px; font-size:13px; font-weight:600; margin-bottom:14px; }
+  .field { margin-bottom:14px; }
+  .field label { display:block; font-size:12px; font-weight:700; color:#475569; margin-bottom:6px; }
+  .input-wrap { position:relative; display:flex; align-items:center; }
+  .input-wrap > i.ic { position:absolute; left:14px; color:#94a3b8; font-size:14px; }
+  .input-wrap input { width:100%; height:46px; padding:0 44px 0 40px; border:1px solid #cbd5e1; border-radius:12px; font-size:14.5px; outline:none; background:#f8fafc; color:#0f172a; font-family:inherit; }
+  .input-wrap input:focus { border-color:var(--accent); background:#fff; box-shadow:0 0 0 3px rgba(13,71,161,.14); }
+  .eye { position:absolute; right:6px; width:36px; height:36px; border:0; background:transparent; color:#94a3b8; cursor:pointer; border-radius:8px; font-size:15px; }
+  .eye:hover { color:var(--accent); background:var(--soft); }
+  .btn-login { width:100%; height:48px; margin-top:6px; border:0; border-radius:12px; cursor:pointer; font-size:15px; font-weight:800; color:#fff; font-family:inherit;
+               background:linear-gradient(90deg,var(--a1),var(--a2)); box-shadow:0 6px 16px rgba(13,71,161,.3); display:flex; align-items:center; justify-content:center; gap:8px; }
+  [data-theme="dark"] .btn-login { color:#07122e; background:linear-gradient(90deg,#38bdf8,#0ea5e9); }
+  .btn-login:hover { filter:brightness(1.08); }
+  .btn-login:disabled { opacity:.75; cursor:wait; }
+  .foot { text-align:center; margin-top:16px; font-size:11.5px; color:#94a3b8; }
+  @media (max-width:420px) { .card-body { padding:22px 18px 22px; } .login-logo { width:140px; height:140px; } }
+</style>
+</head>
+<body>
+  <div class="login-card">
+    <div class="card-top">
+      <img src="/logo.png" alt="Prime Medical Laboratory Logo" class="login-logo">
+      <h2>PRIME MEDICAL LABORATORY</h2>
+      <p>Patient &amp; Laboratory Report Management System</p>
+    </div>
+    <div class="card-body">
+      <h3>Welcome back</h3>
+      <p class="sub">Sign in to your account to continue</p>
+      __ERROR__
+      <form method="POST" action="/login" id="loginForm">
+        <div class="field">
+          <label for="u">Username</label>
+          <div class="input-wrap"><i class="fa-solid fa-user ic"></i>
+            <input type="text" id="u" name="username" required placeholder="Enter username" autocomplete="username" autofocus></div>
         </div>
-    </body>
-    </html>
-    """
+        <div class="field">
+          <label for="p">Password</label>
+          <div class="input-wrap"><i class="fa-solid fa-lock ic"></i>
+            <input type="password" id="p" name="password" required placeholder="Enter password" autocomplete="current-password">
+            <button type="button" class="eye" id="eye" aria-label="Show or hide password"><i class="fa-regular fa-eye"></i></button></div>
+        </div>
+        <button type="submit" class="btn-login" id="loginBtn"><i class="fa-solid fa-right-to-bracket"></i> Login</button>
+      </form>
+      <div class="foot">Better Care Through Accurate Results</div>
+    </div>
+  </div>
+<script>
+  var eye = document.getElementById('eye'), pw = document.getElementById('p');
+  eye.addEventListener('click', function () {
+    var show = pw.type === 'password'; pw.type = show ? 'text' : 'password';
+    eye.innerHTML = '<i class="fa-regular ' + (show ? 'fa-eye-slash' : 'fa-eye') + '"></i>';
+  });
+  document.getElementById('loginForm').addEventListener('submit', function () {
+    var b = document.getElementById('loginBtn'); b.disabled = true;
+    b.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Signing in...';
+  });
+</script>
+</body>
+</html>"""
+    return page.replace("__ERROR__", error_html)
 
 @app.post("/login")
 async def login_post(request: Request):
@@ -3941,7 +3965,7 @@ def manage_users(request: Request):
 @app.get("/reports", response_class=HTMLResponse)
 def reports_page(request: Request, start_date: str = "", end_date: str = "", report_type: str = "sales"):
     current_user = get_current_user(request)
-    if not user_has_access(current_user, "reports"):
+    if not (user_can(request, "can_view_reports") or user_can(request, "reports")):
         return render_locked_page("Reports & Analytics")
 
     conn = get_db_connection()
@@ -3976,6 +4000,30 @@ def reports_page(request: Request, start_date: str = "", end_date: str = "", rep
                 <tr style="border-bottom: 1px solid var(--border-color);">
                     <td style="padding: 12px; font-weight: bold;">{doc_name if doc_name else 'Not Specified'}</td>
                     <td style="padding: 12px; text-align: center;">{count}</td>
+                </tr>
+                """
+        elif report_type == "pricelist":
+            report_title = "Test Price List"
+            table_headers = ("<th style='width:50px;'>#</th><th>Code</th><th>Test Name</th>"
+                             "<th>Department</th><th>Specimen</th>"
+                             "<th style='text-align: right;'>Price (Rs.)</th>")
+
+            cursor.execute(
+                "SELECT test_code, test_name, department, specimen, COALESCE(price, 0) "
+                "FROM tests ORDER BY COALESCE(department, ''), test_name"
+            )
+            results = cursor.fetchall()
+
+            for i, r in enumerate(results, 1):
+                t_code, t_name, t_dept, t_spec, t_price = r
+                table_rows += f"""
+                <tr style="border-bottom: 1px solid var(--border-color);">
+                    <td style="padding: 9px 10px; color: var(--text-muted);">{i}</td>
+                    <td style="padding: 9px 10px;">{html.escape(t_code or '-')}</td>
+                    <td style="padding: 9px 10px; font-weight: bold;">{html.escape(t_name or '')}</td>
+                    <td style="padding: 9px 10px;">{html.escape(t_dept or '-')}</td>
+                    <td style="padding: 9px 10px;">{html.escape(t_spec or '-')}</td>
+                    <td style="padding: 9px 10px; text-align: right; font-weight: bold;">{float(t_price or 0):,.2f}</td>
                 </tr>
                 """
         elif report_type == "center":
@@ -4021,6 +4069,11 @@ def reports_page(request: Request, start_date: str = "", end_date: str = "", rep
         table_rows = '<tr><td colspan="6" style="padding: 20px; text-align: center; color: var(--text-muted);">No records found for the selected date range.</td></tr>'
 
     conn.close()
+
+    if report_type == "pricelist":
+        date_line = f"As of {now_colombo().strftime('%Y-%m-%d')}"
+    else:
+        date_line = f"Date Range: {start_date if start_date else 'All Time'} to {end_date if end_date else 'Present'}"
 
     return f"""
     <!DOCTYPE html>
@@ -4092,6 +4145,7 @@ def reports_page(request: Request, start_date: str = "", end_date: str = "", rep
                         <option value="sales" {'selected' if report_type == 'sales' else ''}>📊 Detailed Sales / Patient Report</option>
                         <option value="doctor" {'selected' if report_type == 'doctor' else ''}>👨‍⚕️ Doctor-wise Performance</option>
                         <option value="center" {'selected' if report_type == 'center' else ''}>🏥 Center-wise Report</option>
+                        <option value="pricelist" {'selected' if report_type == 'pricelist' else ''}>💲 Test Price List</option>
                     </select>
                 </div>
                 <div class="filter-group">
@@ -4114,7 +4168,7 @@ def reports_page(request: Request, start_date: str = "", end_date: str = "", rep
                 <div class="report-header">
                     <div>
                         <h3 style="margin: 0; font-size: 18px;">{report_title}</h3>
-                        <p style="margin: 4px 0 0 0; font-size: 12px; color: var(--text-muted);">Date Range: {start_date if start_date else 'All Time'} to {end_date if end_date else 'Present'}</p>
+                        <p style="margin: 4px 0 0 0; font-size: 12px; color: var(--text-muted);">{date_line}</p>
                     </div>
                     <div>
                         <span style="font-size: 12px; font-weight: bold; color: var(--text-muted);">PRIME MEDICAL LABORATORY</span>
@@ -6101,18 +6155,23 @@ def manage_tests(request: Request, dept: str = ""):
     for test_id, test_name, price, department, specimen, test_code in tests:
         param_count = param_counts.get(test_id, 0)
 
-        code_badge = f"<span style='background:#0f4c81; color:white; padding:3px 8px; border-radius:4px; font-size:12px; margin-right:8px;'>{test_code}</span>" if test_code else ""
+        code_badge = f"<span class='tc-code'>{html.escape(str(test_code))}</span>" if test_code else ""
 
         test_list_html += f"""
-        <div class="test-card" style="background:#fff; border:1px solid #e0e0e0; padding:18px 20px; margin-bottom:15px; border-radius:8px; display:flex; justify-content:space-between; align-items:center; box-shadow:0 2px 5px rgba(0,0,0,0.02);">
-            <div>
-                <h3 style="margin:0 0 5px 0; color:#0f4c81; font-size:18px; display:flex; align-items:center;">{code_badge}{test_name}</h3>
-                <span style="color:#666; font-size:13px; font-weight:600;">Parameters: {param_count} | Price: Rs.{price} | Dept: {department or 'N/A'} | Specimen: {specimen or 'N/A'}</span>
+        <div class="test-card tc">
+            <div class="tc-main">
+                <h3 class="tc-title">{code_badge}<span class="tc-name">{html.escape(str(test_name))}</span></h3>
+                <div class="tc-meta">
+                    <span><i class="fa-solid fa-list-check"></i> {param_count} parameters</span>
+                    <span><i class="fa-solid fa-tag"></i> Rs. {price}</span>
+                    <span><i class="fa-solid fa-building"></i> {html.escape(str(department or 'N/A'))}</span>
+                    <span><i class="fa-solid fa-vial"></i> {html.escape(str(specimen or 'N/A'))}</span>
+                </div>
             </div>
-            <div>
-                <a href="/edit-test-category/{test_id}" style="background:#f39c12; color:white; padding:10px 15px; text-decoration:none; border-radius:6px; font-size:13px; font-weight:bold; margin-right:5px;">Edit Info</a>
-                <a href="/manage-tests/{test_id}" style="background:#0f4c81; color:white; padding:10px 18px; text-decoration:none; border-radius:6px; font-size:13px; font-weight:bold; margin-right:5px;">Manage Parameters</a>
-                <button type="button" onclick="openDeleteCategoryModal({test_id}, {repr(test_name)})" style="background:#b91c1c; color:white; border:none; padding:10px 15px; border-radius:6px; font-size:13px; font-weight:bold; cursor:pointer;">Delete</button>
+            <div class="tc-actions">
+                <a href="/edit-test-category/{test_id}" class="tc-btn tc-edit"><i class="fa-solid fa-pen"></i> Edit Info</a>
+                <a href="/manage-tests/{test_id}" class="tc-btn tc-params"><i class="fa-solid fa-sliders"></i> Parameters</a>
+                <button type="button" onclick="openDeleteCategoryModal({test_id}, {repr(test_name)})" class="tc-btn tc-del"><i class="fa-solid fa-trash"></i> Delete</button>
             </div>
         </div>
         """
@@ -6120,10 +6179,9 @@ def manage_tests(request: Request, dept: str = ""):
     conn.close()
 
     # Department filter tabs HTML
-    dept_tabs = f"<a href='/manage-tests' style='padding:6px 14px; background: {'#0f4c81' if not dept else '#e2e8f0'}; color: {'white' if not dept else '#333'}; border-radius:20px; text-decoration:none; font-size:13px; font-weight:bold;'>All Departments</a>"
+    dept_tabs = f"<a href='/manage-tests' class='dept-chip{' active' if not dept else ''}'>All Departments</a>"
     for d in depts:
-        is_active = (dept == d)
-        dept_tabs += f"<a href='/manage-tests?dept={d}' style='padding:6px 14px; background: {'#0f4c81' if is_active else '#e2e8f0'}; color: {'white' if is_active else '#333'}; border-radius:20px; text-decoration:none; font-size:13px; font-weight:bold;'>{d}</a>"
+        dept_tabs += f"<a href='/manage-tests?dept={html.escape(str(d), quote=True)}' class='dept-chip{' active' if dept == d else ''}'>{html.escape(str(d))}</a>"
 
     return f"""
     <!DOCTYPE html>
@@ -6131,15 +6189,35 @@ def manage_tests(request: Request, dept: str = ""):
     <head>
         <title>Manage Test Categories</title>
         <style>
-            body {{ font-family: Arial, sans-serif; background: #f4f7fb; padding: 40px; }}
-            .container {{ max-width: 950px; margin: auto; background: white; padding: 30px; border-radius: 12px; box-shadow: 0 4px 15px rgba(0,0,0,0.1); }}
-            h2 {{ color: #0f4c81; margin-top: 0; }}
-            .back-link {{ display: inline-block; margin-bottom: 15px; color: #0f4c81; text-decoration: none; font-weight: bold; }}
+            body {{ font-family: 'Inter','Segoe UI',system-ui,sans-serif; background: #f4f7fb; padding: 24px; }}
+            .container {{ max-width: 1100px; margin: auto; background: #fff; padding: 24px 26px; border-radius: 14px; border: 1px solid #d8e0ec; box-shadow: 0 6px 22px rgba(13,71,161,.08); }}
+            h2 {{ color: #0d47a1; margin: 0 0 14px; font-size: 20px; font-weight: 700; }}
+            .back-link {{ display: inline-block; margin-bottom: 15px; color: #0d47a1; text-decoration: none; font-weight: 600; font-size: 13px; }}
+
+            /* Test category cards (theme matched, compact) */
+            .tc {{ background:#fff; border:1px solid #d8e0ec; border-radius:12px; padding:12px 16px; margin-bottom:10px; display:flex; justify-content:space-between; align-items:center; gap:14px; flex-wrap:wrap; transition: box-shadow .15s, border-color .15s; }}
+            .tc:hover {{ border-color:#9db8e8; box-shadow:0 4px 14px rgba(13,71,161,.10); }}
+            .tc-main {{ min-width:0; flex:1 1 360px; }}
+            .tc-title {{ margin:0 0 5px; font-size:14.5px; font-weight:600; color:#0d47a1; display:flex; align-items:center; gap:8px; }}
+            .tc-code {{ background:#e8f0fe; color:#0d47a1; border:1px solid #c7d9f8; padding:2px 8px; border-radius:6px; font-size:11px; font-weight:700; letter-spacing:.3px; }}
+            .tc-meta {{ display:flex; flex-wrap:wrap; gap:4px 16px; font-size:12px; color:#5a6b82; font-weight:500; }}
+            .tc-meta i {{ color:#0d47a1; opacity:.65; margin-right:5px; font-size:11px; }}
+            .tc-actions {{ display:flex; gap:6px; flex-wrap:wrap; }}
+            .tc-btn {{ display:inline-flex; align-items:center; gap:6px; padding:7px 12px; border-radius:8px; font-size:12px; font-weight:600; text-decoration:none; border:1px solid transparent; cursor:pointer; font-family:inherit; line-height:1.2; }}
+            .tc-edit {{ background:#fff7e6; color:#b45309; border-color:#fcd9a0; }}
+            .tc-edit:hover {{ background:#ffedcc; }}
+            .tc-params {{ background:#0d47a1; color:#fff; }}
+            .tc-params:hover {{ background:#08306b; }}
+            .tc-del {{ background:#fff; color:#b91c1c; border-color:#f3b4b4; }}
+            .tc-del:hover {{ background:#fee2e2; }}
+            .dept-chip {{ padding:5px 13px; background:#eef2f8; color:#334155; border-radius:20px; text-decoration:none; font-size:12px; font-weight:600; border:1px solid #d8e0ec; }}
+            .dept-chip:hover {{ background:#e1e9f6; }}
+            .dept-chip.active {{ background:#0d47a1; color:#fff; border-color:#0d47a1; }}
             .top-actions {{ display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; flex-wrap: wrap; gap: 10px; }}
             .template-btn {{ background: #27ae60; color: white; padding: 10px 16px; border-radius: 6px; text-decoration: none; font-weight: bold; font-size: 13px; }}
-            .add-test-box {{ background: #eaf3fb; padding: 20px; border-radius: 8px; margin-bottom: 25px; display: flex; flex-direction: column; gap: 10px; }}
+            .add-test-box {{ background: #f1f6fd; border: 1px solid #d8e6fa; padding: 18px; border-radius: 12px; margin-bottom: 25px; display: flex; flex-direction: column; gap: 10px; }}
             .search-bar {{ margin-bottom: 20px; }}
-            .search-bar input {{ width: 100%; padding: 12px; border: 1px solid #ccc; border-radius: 6px; font-size: 15px; box-sizing: border-box; }}
+            .search-bar input {{ width: 100%; padding: 10px 14px; border: 1px solid #d8e0ec; border-radius: 10px; font-size: 13.5px; box-sizing: border-box; background:#f8fafc; }}
             .row-inputs {{ display: flex; gap: 10px; flex-wrap: wrap; }}
             .row-inputs input, .row-inputs select {{ flex: 1; min-width: 150px; padding: 10px; border: 1px solid #ccc; border-radius: 6px; }}
             textarea {{ width: 100%; padding: 10px; border: 1px solid #ccc; border-radius: 6px; box-sizing: border-box; resize: vertical; min-height: 80px; font-family: Arial, sans-serif; }}
@@ -7500,95 +7578,161 @@ def delete_range(range_id: int, param_id: int):
 
 
 @app.get("/select-patient", response_class=HTMLResponse)
-def select_patient(search: str = "", selected_patient_id: int = None):
+def select_patient(search: str = "", selected_patient_id: int = None, status: str = "all"):
+    """Result Entry: pick a patient and jump straight into their results.
+
+    Status is computed from the REAL result tables (patient_assigned_tests.result
+    and patient_parameter_results) - the old version joined the unused `reports`
+    table, so every patient stayed "Pending" forever after results were saved.
+    """
+    status = status if status in ("all", "pending", "partial", "done") else "all"
     conn = get_db_connection()
     cursor = conn.cursor()
 
-    if search:
-        search_term = f"%{search}%"
-        cursor.execute("""
-            SELECT p.id, p.title, p.name, p.age_years, p.age_months, p.age_days, p.gender, p.phone,
-                   CASE WHEN r.id IS NULL THEN 'Pending' ELSE 'Verified' END as status,
-                   r.id as report_id
-            FROM patients p
-            LEFT JOIN reports r ON p.id = r.patient_id
-            WHERE (p.name LIKE ? OR p.phone LIKE ?) AND (p.is_cancelled IS NULL OR p.is_cancelled = 0)
-            ORDER BY p.id DESC
-        """, (search_term, search_term))
-    else:
-        cursor.execute("""
-            SELECT p.id, p.title, p.name, p.age_years, p.age_months, p.age_days, p.gender, p.phone,
-                   CASE WHEN r.id IS NULL THEN 'Pending' ELSE 'Verified' END as status,
-                   r.id as report_id
-            FROM patients p
-            LEFT JOIN reports r ON p.id = r.patient_id
-            WHERE (p.is_cancelled IS NULL OR p.is_cancelled = 0)
-            ORDER BY p.id DESC
-            LIMIT 20
-        """)
-    
+    where_sql = "WHERE (p.is_cancelled IS NULL OR p.is_cancelled = 0)"
+    params = []
+    if search and search.strip():
+        term = f"%{search.strip()}%"
+        where_sql += " AND (p.name LIKE ? OR p.phone LIKE ? OR CAST(p.id AS TEXT) LIKE ? OR p.manual_bill_no LIKE ?)"
+        params += [term, term, term, term]
+
+    cursor.execute(f"""
+        SELECT p.id, p.title, p.name, p.age_years, p.age_months, p.age_days, p.gender, p.phone, p.created_at
+        FROM patients p {where_sql}
+        ORDER BY p.id DESC LIMIT 150
+    """, params)
     patients = cursor.fetchall()
+    ids = [r["id"] for r in patients]
+
+    tests_by_patient = {}
+    done_pairs = set()
+    if ids:
+        ph = ",".join("?" for _ in ids)
+        cursor.execute(f"""
+            SELECT pat.patient_id, pat.test_id, pat.result,
+                   COALESCE(NULLIF(t.test_code, ''), t.test_name, 'Test') AS label
+            FROM patient_assigned_tests pat
+            LEFT JOIN tests t ON t.id = pat.test_id
+            WHERE pat.patient_id IN ({ph})
+            ORDER BY pat.id
+        """, ids)
+        for r in cursor.fetchall():
+            tests_by_patient.setdefault(r["patient_id"], []).append((r["test_id"], str(r["label"]), r["result"]))
+        cursor.execute(f"""
+            SELECT DISTINCT patient_id, test_id FROM patient_parameter_results
+            WHERE patient_id IN ({ph}) AND result_value IS NOT NULL AND TRIM(result_value) != ''
+        """, ids)
+        for r in cursor.fetchall():
+            done_pairs.add((r["patient_id"], r["test_id"]))
     conn.close()
 
-    patient_cards = ""
+    def _has_text(v):
+        txt = re.sub(r"<[^>]*>", "", str(v or "")).replace("&nbsp;", "").strip()
+        return bool(txt) and txt.lower() != "none"
+
+    counts = {"all": 0, "pending": 0, "partial": 0, "done": 0}
+    cards = []
     for row in patients:
-        age_str = f"{row['age_years']}Y {row['age_months']}M {row['age_days']}D"
-        checked = "checked" if selected_patient_id and row["id"] == selected_patient_id else ""
-        
-        badge_bg = "#27ae60" if row["status"] == "Verified" else "#e74c3c"
-        status_text = row["status"]
+        tests = tests_by_patient.get(row["id"], [])
+        total = len(tests)
+        finished = sum(1 for (tid, _l, res) in tests if _has_text(res) or (row["id"], tid) in done_pairs)
+        if total == 0:
+            st = "pending"
+        elif finished >= total:
+            st = "done"
+        elif finished == 0:
+            st = "pending"
+        else:
+            st = "partial"
+        counts["all"] += 1
+        counts[st] += 1
+        if status != "all" and st != status:
+            continue
+        if len(cards) >= 40:
+            continue
 
-        patient_cards += f"""
-            <label style="display: flex; align-items: center; justify-content: space-between; padding: 12px 15px; border-bottom: 1px solid #eee; cursor: pointer;">
-                <div style="display: flex; align-items: center; gap: 12px;">
-                    <input type="radio" name="selected_patient_id" value="{row["id"]}" {checked} onclick="document.getElementById('patient_id_input').value = '{row["id"]}'" style="width: 18px; height: 18px; accent-color: #0f4c81;">
-                    <div>
-                        <div style="font-size: 16px; font-weight: bold; color: #333;">{row["title"]} {row["name"]}</div>
-                        <div style="font-size: 13px; color: #666; margin-top: 3px;">Age: {age_str} | Gender: {row["gender"]} | Ph: {row["phone"] if row["phone"] else "N/A"}</div>
-                    </div>
-                </div>
-                <div>
-                    <span style="background-color: {badge_bg}; color: white; padding: 5px 12px; border-radius: 20px; font-size: 12px; font-weight: bold;">
-                        {status_text}
-                    </span>
-                </div>
-            </label>
-        """
+        badge = {
+            "done": ("#16a34a", "&#10003; Completed"),
+            "partial": ("#f59e0b", "&#9201; Partial"),
+            "pending": ("#e74c3c", "&#9203; Pending"),
+        }[st]
+        age_str = f"{row['age_years'] or 0}Y {row['age_months'] or 0}M {row['age_days'] or 0}D"
+        chips = "".join(
+            f'<span class="chip{" ok" if (_r and _has_text(_r)) or (row["id"], _t) in done_pairs else ""}">{html.escape(_l)}</span>'
+            for (_t, _l, _r) in tests
+        ) or '<span style="color:#94a3b8;font-size:12px;">No tests assigned</span>'
+        date_str = str(row["created_at"] or "").split("T")[0].split(" ")[0]
+        cards.append(f"""
+        <a class="pt-row" href="/patient-results/{row['id']}">
+            <div class="pt-main">
+                <div class="pt-name">{html.escape(((row['title'] or '') + ' ' + (row['name'] or '')).strip())}
+                    <span class="pt-ref">#{row['id']}</span></div>
+                <div class="pt-meta">Age: {age_str} &nbsp;|&nbsp; {html.escape(row['gender'] or '-')} &nbsp;|&nbsp; Ph: {html.escape(row['phone'] or 'N/A')} &nbsp;|&nbsp; {date_str}</div>
+                <div class="pt-chips">{chips}</div>
+            </div>
+            <div class="pt-side">
+                <span class="pt-badge" style="background:{badge[0]};">{badge[1]} ({finished}/{total})</span>
+                <span class="pt-go">Enter Result &rarr;</span>
+            </div>
+        </a>""")
 
+    def _tab(key, label):
+        qs = f"status={key}" + (f"&search={quote(search)}" if search else "")
+        active = " active" if status == key else ""
+        return f'<a class="tab{active}" href="/select-patient?{qs}">{label} <b>{counts[key]}</b></a>'
+
+    empty = '<div style="padding:34px; text-align:center; color:#94a3b8;">No patients found.</div>'
     return f"""
     <!DOCTYPE html>
     <html>
     <head>
-        <title>Lab System - Select Patient</title>
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <title>Result Entry</title>
         <style>
-            body {{ font-family: Arial, sans-serif; background: #f4f7fb; padding: 40px; }}
-            .form-card {{ background: white; padding: 30px; border-radius: 12px; max-width: 650px; margin: auto; box-shadow: 0 4px 15px rgba(0,0,0,0.1); }}
-            .btn-next {{ background: #0f4c81; color: white; border: none; padding: 12px; width: 100%; border-radius: 6px; font-size: 16px; font-weight: bold; cursor: pointer; margin-top: 20px; }}
-            .btn-search {{ background: #2980b9; color: white; border: none; padding: 10px 15px; border-radius: 6px; font-weight: bold; cursor: pointer; }}
-            .back-link {{ display: inline-block; margin-bottom: 15px; color: #0f4c81; text-decoration: none; font-weight: bold; }}
-            .patient-list-container {{ max-height: 320px; overflow-y: auto; border: 1px solid #ccc; border-radius: 8px; background: white; }}
+            .re-wrap {{ max-width: 980px; margin: auto; }}
+            .re-card {{ background:#fff; border:1px solid #e2e8f0; border-radius:14px; padding:20px; box-shadow:0 4px 15px rgba(0,0,0,0.06); }}
+            .re-card h2 {{ margin:0 0 4px; color:#0f4c81; font-size:20px; }}
+            .re-sub {{ color:#64748b; font-size:13px; margin-bottom:14px; }}
+            .re-search {{ display:flex; gap:8px; margin-bottom:12px; }}
+            .re-search input {{ flex:1; min-width:0; padding:11px 14px; border:1px solid #cbd5e1; border-radius:10px; font-size:14px; }}
+            .re-search button {{ background:#0f4c81; color:#fff; border:0; border-radius:10px; padding:0 20px; font-weight:700; cursor:pointer; }}
+            .tabs {{ display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px; }}
+            .tab {{ padding:7px 14px; border-radius:20px; background:#e2e8f0; color:#334155; text-decoration:none; font-size:13px; font-weight:700; }}
+            .tab b {{ background:rgba(0,0,0,.08); border-radius:10px; padding:1px 8px; margin-left:4px; font-size:12px; }}
+            .tab.active {{ background:#0f4c81; color:#fff; }}
+            .tab.active b {{ background:rgba(255,255,255,.25); }}
+            .pt-list {{ border:1px solid #e2e8f0; border-radius:12px; overflow:hidden; }}
+            .pt-row {{ display:flex; justify-content:space-between; align-items:center; gap:12px; padding:13px 16px; border-bottom:1px solid #eef2f7; text-decoration:none; color:inherit; background:#fff; }}
+            .pt-row:last-child {{ border-bottom:0; }}
+            .pt-row:hover {{ background:#f1f6ff; }}
+            .pt-name {{ font-size:15.5px; font-weight:700; color:#0f172a; }}
+            .pt-ref {{ color:#0f4c81; font-size:12px; margin-left:6px; }}
+            .pt-meta {{ font-size:12.5px; color:#64748b; margin-top:3px; }}
+            .pt-chips {{ margin-top:6px; display:flex; gap:5px; flex-wrap:wrap; }}
+            .chip {{ background:#fee2e2; color:#b91c1c; border-radius:6px; padding:2px 8px; font-size:11.5px; font-weight:700; }}
+            .chip.ok {{ background:#dcfce7; color:#15803d; }}
+            .pt-side {{ display:flex; flex-direction:column; align-items:flex-end; gap:6px; flex-shrink:0; }}
+            .pt-badge {{ color:#fff; border-radius:20px; padding:4px 12px; font-size:12px; font-weight:700; white-space:nowrap; }}
+            .pt-go {{ color:#0f4c81; font-size:12.5px; font-weight:700; }}
+            @media (max-width:640px) {{ .pt-row {{ flex-direction:column; align-items:flex-start; }} .pt-side {{ flex-direction:row; align-items:center; }} }}
         </style>
     </head>
     <body>
-        <div class="form-card">
-            <a href="/dashboard" class="back-link">&larr; Back to Dashboard</a>
-            <h2 style="color: #0f4c81; margin-top: 0;">Step 1: Select Patient</h2>
-
-            <form action="/select-patient" method="get" style="margin-bottom: 15px;">
-                <div style="display: flex; gap: 8px;">
-                    <input type="text" name="search" value="{search}" placeholder="Search name or phone..." style="flex: 1; padding: 10px; border: 1px solid #ccc; border-radius: 6px;">
-                    <button type="submit" class="btn-search">Search</button>
-                </div>
+        <div class="re-wrap"><div class="re-card">
+            <h2>Result Entry</h2>
+            <div class="re-sub">Tap a patient to enter results, then save and print. Status updates automatically from the saved results.</div>
+            <form class="re-search" method="get" action="/select-patient">
+                <input type="hidden" name="status" value="{status}">
+                <input type="text" name="search" value="{html.escape(search or '')}" placeholder="Search name, phone, ref no or bill no..." autofocus>
+                <button type="submit">Search</button>
             </form>
-
-            <form onsubmit="event.preventDefault(); var pid = document.getElementById('patient_id_input').value; if(pid) {{ window.location.href='/patient-results/' + pid; }} else {{ alert('Please select a patient first.'); }}">
-                <input type="hidden" id="patient_id_input" value="{selected_patient_id if selected_patient_id else ''}">
-                <div class="patient-list-container">
-                    {patient_cards}
-                </div>
-                <button type="submit" class="btn-next">Next: View Patient Tests</button>
-            </form>
-        </div>
+            <div class="tabs">
+                {_tab('all', 'All')}{_tab('pending', 'Pending')}{_tab('partial', 'Partial')}{_tab('done', 'Completed')}
+            </div>
+            <div class="pt-list">{''.join(cards) if cards else empty}</div>
+            <div style="font-size:12px;color:#94a3b8;margin-top:10px;">Showing the latest {counts['all']} matching patients (max 40 per tab).</div>
+        </div></div>
     </body>
     </html>
     """
@@ -8273,6 +8417,18 @@ def patient_results(request: Request, patient_id: int, updated: Optional[str] = 
         p_age = ""
     if not p_age:
         p_age = p.get("age") or p.get("age_years") or p.get("patient_age") or ""
+    # Separate Years/Months/Days values for the edit form (infant-safe).
+    def _age_part(key):
+        try:
+            value = p.get(key)
+            return max(0, int(float(value))) if value not in (None, "") else 0
+        except (TypeError, ValueError):
+            return 0
+    p_age_years = _age_part("age_years")
+    p_age_months = _age_part("age_months")
+    p_age_days = _age_part("age_days")
+    if p_age_years == 0 and p_age_months == 0 and p_age_days == 0:
+        p_age_years = _age_part("age")
     p_gender = p.get("gender") or p.get("sex") or "Male"
     # Age in days drives the age-aware reference-range selection below.
     try:
@@ -8480,26 +8636,31 @@ def patient_results(request: Request, patient_id: int, updated: Optional[str] = 
                 """
                 
                 if params:
-                    categories_html += f"""<div style="display: grid; gap: 4px; margin-bottom: 8px;">"""
+                    categories_html += f"""
+                    <div style="display: grid; grid-template-columns: minmax(140px,1.6fr) minmax(90px,1.8fr) 50px 60px minmax(90px,1.3fr); gap:8px; padding-bottom:4px; margin-bottom:4px; border-bottom:1px solid #e2e8f0; font-size:10px; font-weight:700; color:#94a3b8; text-transform:uppercase; letter-spacing:0.3px;">
+                        <span>Parameter</span><span>Result</span><span style="text-align:center;">Bold</span><span>Unit</span><span>Ref. Range</span>
+                    </div>
+                    <div style="display: grid; gap: 4px; margin-bottom: 8px;">"""
                     for p_id_param, p_name_val, default_val, p_val, unit_val, selected_ref, p_bold in param_values:
                         final_val = p_val if p_val != "" else default_val
 
+                        bold_disabled = ' disabled' if has_results else ''
+                        bold_checked = ' checked' if p_bold else ''
                         ref_html = (
-                            f'<div style="font-size:10.5px; color:#64748b; font-weight:500; margin-top:1px;">Ref: {html.escape(str(selected_ref))}</div>'
-                            if selected_ref else ''
+                            f'<span style="font-size:11px;color:#475569;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="{html.escape(str(selected_ref))}">{html.escape(str(selected_ref))}</span>'
+                            if selected_ref else '<span></span>'
                         )
-                        unit_html = html.escape(str(unit_val)) if unit_val else ''
-                        bold_checked = "checked" if int(p_bold or 0) else ""
-                        bold_disabled = "disabled" if has_results else ""
+                        unit_html = f'<span style="font-size:11.5px;color:#64748b;">{html.escape(str(unit_val))}</span>' if unit_val else '<span></span>'
 
                         categories_html += f"""
-                        <div style="display: grid; grid-template-columns: minmax(150px, 1.6fr) minmax(110px, 2fr) 80px 54px; align-items: center; gap: 8px; padding: 1px 0;">
-                            <label style="font-size: 13px; font-weight: 600; color: #475569; line-height: 1.2;">{p_name_val}{ref_html}</label>
-                            <input type="text" name="param_{t_id}_{p_id_param}" value="{final_val}" placeholder="Result..." class="param-input" onkeydown="handleParamKeyNav(event, this)" {value_input_attr}>
-                            <span style="font-size: 11.5px; color: #64748b;">{unit_html}</span>
-                            <label title="Print this result in bold" style="display:flex; align-items:center; gap:4px; font-size:10.5px; color:#64748b; font-weight:600; cursor:pointer; white-space:nowrap;">
-                                <input type="checkbox" name="bold_{t_id}_{p_id_param}" value="1" {bold_checked} {bold_disabled} style="width:13px; height:13px; accent-color:#0f4c81; cursor:pointer;"> Bold
+                        <div style="display: grid; grid-template-columns: minmax(140px,1.6fr) minmax(90px,1.8fr) 50px 60px minmax(90px,1.3fr); align-items: center; gap: 8px; padding: 2px 0;">
+                            <label style="font-size: 13px; font-weight: 600; color: #475569;">{html.escape(str(p_name_val))}</label>
+                            <input type="text" name="param_{t_id}_{p_id_param}" value="{html.escape(str(final_val))}" placeholder="Result..." class="param-input" onkeydown="handleParamKeyNav(event, this)" {value_input_attr}>
+                            <label style="display:flex;align-items:center;gap:3px;font-size:10.5px;color:#64748b;cursor:{'not-allowed' if has_results else 'pointer'};white-space:nowrap;" title="Print this result in bold on the report">
+                                <input type="checkbox" name="bold_{t_id}_{p_id_param}" value="1"{bold_checked}{bold_disabled} style="width:12px;height:12px;margin:0;">Bold
                             </label>
+                            {unit_html}
+                            {ref_html}
                         </div>
                         """
                     categories_html += "</div>"
@@ -8678,8 +8839,12 @@ def patient_results(request: Request, patient_id: int, updated: Optional[str] = 
                                 </select>
                             </div>
                             <div class="form-group">
-                                <label>Age</label>
-                                <input type="text" name="age" value="{p_age}" placeholder="e.g. 25 Y">
+                                <label>Age (Years / Months / Days)</label>
+                                <div style="display:flex; gap:6px;">
+                                    <input type="number" name="age_years" min="0" value="{p_age_years}" title="Years" placeholder="Y" style="width:100%; padding:9px 6px; border:1px solid #cbd5e1; border-radius:8px; font-size:13px; box-sizing:border-box; text-align:center; background:#f8fafc;">
+                                    <input type="number" name="age_months" min="0" max="11" value="{p_age_months}" title="Months" placeholder="M" style="width:100%; padding:9px 6px; border:1px solid #cbd5e1; border-radius:8px; font-size:13px; box-sizing:border-box; text-align:center; background:#f8fafc;">
+                                    <input type="number" name="age_days" min="0" max="30" value="{p_age_days}" title="Days" placeholder="D" style="width:100%; padding:9px 6px; border:1px solid #cbd5e1; border-radius:8px; font-size:13px; box-sizing:border-box; text-align:center; background:#f8fafc;">
+                                </div>
                             </div>
                         </div>
                         <div class="form-group">
@@ -8731,16 +8896,15 @@ def patient_results(request: Request, patient_id: int, updated: Optional[str] = 
 async def update_patient_details(request: Request):
     """Persist demographic edits made from Result Entry / Patient Results.
 
-    The Result Entry form submits one human-readable `age` field (for example
-    `25 Y`), while the report/reference-range logic uses the normalized
-    age_years/age_months/age_days columns. The previous handler only updated
-    `age`, leaving `age_years` unchanged, so the screen could appear to save
-    while reports continued using the old age. This handler updates both the
-    legacy/display age and the normalized age columns in one transaction.
+    The form now submits direct age_years/age_months/age_days number
+    fields (matching test_entry_page()'s "Patient Details" form), which
+    map straight onto the normalized columns the report/reference-range
+    logic uses. The legacy single free-text `age` field (e.g. "25 Y") is
+    still accepted and parsed the same way as before, purely so any other
+    caller still posting the old format keeps working.
     """
     if not user_can(request, "can_edit_patients"):
-        return render_locked_page("Edit Patient Details")
-
+        return render_locked_page("Update Patient Details")
     conn = None
     try:
         form_data = await request.form()
@@ -8756,22 +8920,49 @@ async def update_patient_details(request: Request):
         title = (form_data.get("title") or "").strip()
         name = (form_data.get("name") or "").strip()
         age_raw = (form_data.get("age") or "").strip()
+        age_years_raw = (form_data.get("age_years") or "").strip()
+        age_months_raw = (form_data.get("age_months") or "").strip()
+        age_days_raw = (form_data.get("age_days") or "").strip()
         gender = (form_data.get("gender") or "").strip()
         phone = (form_data.get("phone") or "").strip()
-        doctor = _resolve_doctor_form_value(form_data.get("doctor"), form_data.get("doctor_manual"))
+        doctor = _resolve_doctor_value(form_data.get("doctor"), form_data.get("doctor_manual"))
         center = (form_data.get("center") or "").strip()
 
         if not name:
             return HTMLResponse("<h3>Patient name is required!</h3>", status_code=400)
 
-        # Normalize the editable age field into the columns used by the
-        # dynamic reference-range and eGFR logic. Supports: `25`, `25 Y`,
-        # `25Y 3M`, and `25Y 3M 5D`. Empty age is allowed.
         age_years = 0
         age_months = 0
         age_days = 0
         age_db_value = None
-        if age_raw:
+
+        if age_years_raw != "" or age_months_raw != "" or age_days_raw != "":
+            # Direct Years/Months/Days fields were submitted - use them
+            # straight, clamped to sane ranges.
+            try:
+                age_years = max(0, int(float(age_years_raw))) if age_years_raw else 0
+            except (TypeError, ValueError):
+                age_years = 0
+            try:
+                age_months = max(0, min(11, int(float(age_months_raw)))) if age_months_raw else 0
+            except (TypeError, ValueError):
+                age_months = 0
+            try:
+                age_days = max(0, min(30, int(float(age_days_raw)))) if age_days_raw else 0
+            except (TypeError, ValueError):
+                age_days = 0
+            age_db_value = age_years
+        elif age_raw:
+            # Legacy free-text fallback. Normalize into the columns used by
+            # the dynamic reference-range and eGFR logic. Supports: `25`,
+            # `25 Y`, `25Y 3M`, `25Y 3M 5D`, and infant forms like `3M`,
+            # `5 D`, `8 months`, `15 days`.
+            #
+            # Parsing is delegated to parse_age_components(), which requires
+            # an explicit unit suffix. The previous inline regex treated the
+            # year suffix as optional, so "5 D" became 5 YEARS 5 days and
+            # "8 months" became 8 years 8 months - silently corrupting every
+            # infant record that came through this path.
             age_years, age_months, age_days, age_ok = parse_age_components(age_raw)
             if not age_ok:
                 return HTMLResponse("<h3>Invalid age format!</h3><p>Use e.g. 25 Y, 25Y 3M, or 0Y 3M 5D.</p><a href='/patient-results/%s'>Go Back</a>" % patient_id, status_code=400)
