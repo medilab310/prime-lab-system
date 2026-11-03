@@ -2114,7 +2114,31 @@ def format_age_components(age_years, age_months, age_days) -> str:
 
 
 CULTURE_TEST_MARKERS = ("culture", "abst", "sensitivity", "c/s", "c & s")
-ABST_SECTION_MARKERS = ("abst", "antibiotic", "sensitivity", "sensitivities", "susceptibility")
+ABST_SECTION_MARKERS = ("abst", "antibiotic", "sensitivity", "sensitivities", "susceptibility", "sensitive", "resistant")
+# Stricter markers, used only to decide whether to SHOW the "Hide ABST" tick
+# box for a test (so e.g. "High Sensitivity CRP" never gets one).
+ABST_STRONG_MARKERS = ("abst", "antibiotic")
+
+# Small script dropped inside a result-entry form: typing "No growth" in any
+# result box ticks "Hide ABST" automatically (the operator can still untick).
+ABST_AUTO_TICK_JS = r"""
+<script>
+(function(){
+  var s = document.currentScript; if (!s) return;
+  var form = s.closest('form'); if (!form) return;
+  var box = form.querySelector('input[type=checkbox][name^="hide_abst"]');
+  if (!box || box.disabled) return;
+  var touched = false;
+  box.addEventListener('change', function(){ touched = true; });
+  var re = /no\s*growth|nil\s*growth|no\s*organisms?|sterile/i;
+  form.addEventListener('input', function(e){
+    var t = e.target;
+    if (touched || !t || t.type !== 'text') return;
+    if (re.test(t.value || '')) box.checked = true;
+  });
+})();
+</script>
+"""
 
 
 def test_is_culture(test_name) -> bool:
@@ -2132,6 +2156,47 @@ def is_abst_section_marker(param_name) -> bool:
     if not name:
         return False
     return any(marker in name for marker in ABST_SECTION_MARKERS)
+
+
+def test_has_abst_params(cursor, test_id) -> bool:
+    """True when the test's parameter list contains an ABST / Antibiotic
+    heading row, even if the test name itself has no 'culture' keyword."""
+    for tbl in ("test_parameters", "parameters", "sub_tests", "test_fields"):
+        for col in ("parameter_name", "name", "param_name"):
+            try:
+                cursor.execute(f"SELECT {col} FROM {tbl} WHERE test_id = ?", (test_id,))
+                rows = cursor.fetchall()
+            except Exception:
+                continue
+            if rows:
+                return any(
+                    any(m in str(r[0] or "").lower() for m in ABST_STRONG_MARKERS)
+                    for r in rows
+                )
+    return False
+
+
+def normalize_wa_phone(raw) -> str:
+    """Patient phone -> international digits for WhatsApp (Sri Lanka default)."""
+    digits = re.sub(r"\D", "", str(raw or ""))
+    if not digits:
+        return ""
+    if digits.startswith("00"):
+        digits = digits[2:]
+    if digits.startswith("94") and len(digits) == 11:
+        return digits
+    if digits.startswith("0") and len(digits) == 10:
+        return "94" + digits[1:]
+    if len(digits) == 9:
+        return "94" + digits
+    return digits
+
+
+def _public_base_url(request: Request) -> str:
+    base = str(request.base_url).rstrip("/")
+    if request.headers.get("x-forwarded-proto", "").lower() == "https" and base.startswith("http://"):
+        base = "https://" + base[len("http://"):]
+    return base
 
 
 def clean_display_range(ref_range, unit):
@@ -7990,7 +8055,7 @@ def test_entry_page(patient_id: int, test_id: int):
     # Only surfaced for culture/sensitivity tests, identified by test name
     # (this database has no separate test-type flag to key off).
     _t_name_lower = str(t_name or "").lower()
-    is_culture_test = any(k in _t_name_lower for k in ("culture", "sensitivity", "abst", "c/s", "c & s"))
+    is_culture_test = any(k in _t_name_lower for k in ("culture", "sensitivity", "abst", "c/s", "c & s")) or test_has_abst_params(cursor, test_id)
     abst_toggle_html = ""
     if is_culture_test:
         current_hide_abst = 0
@@ -8013,8 +8078,10 @@ def test_entry_page(patient_id: int, test_id: int):
             </label>
             <div style="font-size:11.5px; color:#b45309; margin-top:6px; padding-left:27px;">
                 When ticked, the antibiotic susceptibility grid is omitted from the printed report, keeping &ldquo;No Growth&rdquo; reports clean.
+                Typing &ldquo;No growth&rdquo; in a result box ticks this automatically.
             </div>
         </div>
+        {ABST_AUTO_TICK_JS}
         """
 
     # Save button OR Locked Warning Message
@@ -8038,6 +8105,17 @@ def test_entry_page(patient_id: int, test_id: int):
         <form action="/reset-test-results/{patient_id}/{test_id}" method="post" onsubmit="return confirm('Are you sure you want to reset/unlock this test to edit?');" style="margin-top: 15px; text-align: center;">
             <button type="submit" class="btn-reset no-print">🔄 Reset & Unlock Results</button>
         </form>
+        """
+
+    whatsapp_btn_html = ""
+    if has_results:
+        whatsapp_btn_html = f"""
+        <div style="text-align: center; margin-top: 15px;">
+            <a href="/whatsapp-share/{patient_id}/{test_id}" target="_blank" class="no-print"
+               style="display:inline-block; background:#25D366; color:#fff; padding:10px 22px; border-radius:8px; font-weight:700; font-size:14px; text-decoration:none;">
+                📲 Share Report on WhatsApp
+            </a>
+        </div>
         """
 
     doctor_field_html, center_field_html = build_doctor_center_fields(
@@ -8190,6 +8268,8 @@ def test_entry_page(patient_id: int, test_id: int):
                     {save_action_html}
                 </form>
                 
+                {whatsapp_btn_html}
+
                 {reset_section_html}
                 
                <div style="text-align: center; margin-top: 12px;">
@@ -8610,6 +8690,12 @@ def patient_results(request: Request, patient_id: int, updated: Optional[str] = 
                 </form>
                 """ if has_results else ""
 
+                whatsapp_btn_html = f"""
+                                <a href="/whatsapp-share/{p_id}/{t_id}" target="_blank" title="Send this report to the patient on WhatsApp" style="background: #25D366; color: white; border: none; padding: 6px 14px; border-radius: 6px; font-weight: 600; font-size: 12px; cursor: pointer; text-decoration: none; display: flex; align-items: center; gap: 5px;">
+                                    <i class="fa-brands fa-whatsapp"></i> WhatsApp
+                                </a>
+                """ if has_results else ""
+
                 categories_html += f"""
                 <div style="background: #ffffff; border: 1px solid #cbd5e1; border-radius: 8px; padding: 12px 14px; margin-bottom: 10px; box-shadow: 0 2px 5px rgba(0,0,0,0.03);">
                     <form action="/save-test-results" method="post" style="margin: 0;">
@@ -8631,6 +8717,7 @@ def patient_results(request: Request, patient_id: int, updated: Optional[str] = 
                                 <a href="/print-report/{p_id}/{t_id}" target="_blank" style="background: #0284c7; color: white; border: none; padding: 6px 14px; border-radius: 6px; font-weight: 600; font-size: 12px; cursor: pointer; text-decoration: none; display: flex; align-items: center; gap: 5px;">
                                     <i class="fa-solid fa-print"></i> Print
                                 </a>
+                                {whatsapp_btn_html}
                             </div>
                         </div>
                 """
@@ -8676,7 +8763,7 @@ def patient_results(request: Request, patient_id: int, updated: Optional[str] = 
                 # Only rendered for culture-type tests. The hidden companion
                 # field lets the save handler distinguish "unticked" from
                 # "not on screen", since unchecked boxes submit nothing.
-                if test_is_culture(t_name):
+                if test_is_culture(t_name) or test_has_abst_params(cursor, t_id):
                     try:
                         cursor.execute("SELECT COALESCE(hide_abst, 0) AS h FROM patient_assigned_tests WHERE id = ?", (assigned_id,))
                         _h_row = cursor.fetchone()
@@ -8691,6 +8778,7 @@ def patient_results(request: Request, patient_id: int, updated: Optional[str] = 
                             Hide ABST Section (No Growth)
                         </label>
                     </div>
+                    {ABST_AUTO_TICK_JS}
                     """
 
                 # --- TEST COMMENT / REMARK BOX WITH FORMATTING TOOLBAR ---
@@ -9533,6 +9621,62 @@ def public_report_download(token: str, request: Request):
 # alter report_view/report_download or any existing table - it only maps
 # a random, unguessable token to an existing (patient_id, test_id) pair.
 
+@app.get("/whatsapp-share/{patient_id}/{test_id}")
+def whatsapp_share_report(patient_id: int, test_id: int, request: Request):
+    """One-click WhatsApp share from the result-entry pages. Re-uses the
+    report's secure public link (/public-report/<token>), which always shows
+    the official letterhead, and opens WhatsApp with the message pre-filled
+    (addressed to the patient's phone number when one is on file)."""
+    if not (user_can(request, "can_edit_results") or user_can(request, "can_view_reports")
+            or user_can(request, "reports") or user_can(request, "share_reports")):
+        return render_locked_page("Share Reports")
+
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute("SELECT * FROM patients WHERE id = ?", (patient_id,))
+        p_row = cursor.fetchone()
+        if not p_row:
+            return HTMLResponse("<h3>Patient not found!</h3>", status_code=404)
+        p_cols = [desc[0] for desc in cursor.description]
+        patient = dict(zip(p_cols, p_row))
+        if bool(patient.get("is_cancelled")):
+            return render_cancelled_bill_page(f"PRI-{patient_id:04d}")
+
+        cursor.execute("SELECT result FROM patient_assigned_tests WHERE patient_id = ? AND test_id = ? LIMIT 1",
+                       (patient_id, test_id))
+        a_row = cursor.fetchone()
+        has_main = bool(a_row and a_row[0] and str(a_row[0]).strip())
+        cursor.execute(
+            "SELECT 1 FROM patient_parameter_results WHERE patient_id = ? AND test_id = ? "
+            "AND TRIM(COALESCE(result_value, '')) <> '' LIMIT 1", (patient_id, test_id))
+        has_param = cursor.fetchone() is not None
+    finally:
+        conn.close()
+
+    if not (has_main or has_param):
+        return HTMLResponse(
+            "<h3 style='font-family:Arial;text-align:center;margin-top:60px;'>Please save the results first, then share the report.</h3>",
+            status_code=400)
+
+    token = _get_or_create_report_qr_token(patient_id, test_id)
+    if not token:
+        return HTMLResponse("<h3>Could not create the report link.</h3>", status_code=500)
+
+    report_url = f"{_public_base_url(request)}/public-report/{token}"
+    full_name = f"{patient.get('title') or ''} {patient.get('name') or ''}".strip() or "Patient"
+    message = (
+        f"Hello {full_name},\n"
+        f"Your test report from Prime Medical Laboratory is now ready.\n"
+        f"You can view and download your report using this secure link:\n"
+        f"🔗 {report_url}\n\n"
+        f"Thank you!"
+    )
+    phone = normalize_wa_phone(patient.get("phone") or patient.get("telephone") or patient.get("mobile"))
+    wa_url = "https://api.whatsapp.com/send?" + (f"phone={phone}&" if phone else "") + f"text={quote(message)}"
+    return RedirectResponse(url=wa_url, status_code=303)
+
+
 @app.get("/share-reports", response_class=HTMLResponse)
 def share_reports_page(request: Request, q: str = ""):
     current_user = get_current_user(request)
@@ -9733,7 +9877,7 @@ def shared_report_view(token: str, request: Request):
 
     patient_id, test_id = row[0], row[1]
     lab_no = f"PRI-{patient_id:04d}"
-    inner_report = _build_report_html(patient_id, test_id, request, public=True)
+    inner_report = _build_report_html(patient_id, test_id, request, letterhead=1, public=True)
     if isinstance(inner_report, HTMLResponse):
         inner_html = inner_report.body.decode("utf-8")
     elif isinstance(inner_report, str):
@@ -9830,6 +9974,7 @@ def shared_report_download(token: str, request: Request):
     return _report_pdf_response(
         patient_id, test_id, request, public=True,
         fallback_url=f"/shared-report/{token}",
+        public_report_layout=True,
     )
 
 
@@ -10580,6 +10725,39 @@ def _report_html_impl(patient_id: int, test_id: int, request: Request,
     except Exception:
         hide_abst_flag = False
     in_abst_section = False
+
+    # Auto-hide: a culture test whose ABST block was never filled in (nothing
+    # entered under the ABST heading) prints without the empty ABST table,
+    # even if the operator forgot to tick "Hide ABST".
+    if params and not hide_abst_flag and test_is_culture(test_name):
+        try:
+            _seen_heading = False
+            _abst_param_ids = []
+            for _pp in params:
+                _pd = dict(_pp)
+                _pn = str(_pd.get(name_col) or "").strip()
+                if not _seen_heading:
+                    if is_abst_section_marker(_pn):
+                        _seen_heading = True
+                    continue
+                if _pn in ("", ".", "-", "_") or is_abst_section_marker(_pn):
+                    continue
+                _abst_param_ids.append(_pd.get("id"))
+            if _seen_heading and _abst_param_ids:
+                _abst_filled = False
+                for _pid in _abst_param_ids:
+                    cursor.execute(
+                        "SELECT result_value FROM patient_parameter_results WHERE patient_id=? AND test_id=? AND parameter_id=? LIMIT 1",
+                        (patient_id, test_id, _pid),
+                    )
+                    _rv = cursor.fetchone()
+                    if _rv and _rv[0] is not None and str(_rv[0]).strip() not in ("", "-", "--", "."):
+                        _abst_filled = True
+                        break
+                if not _abst_filled:
+                    hide_abst_flag = True
+        except Exception:
+            pass
 
     if params:
         for p in params:
