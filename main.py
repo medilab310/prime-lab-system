@@ -8113,7 +8113,11 @@ def test_entry_page(patient_id: int, test_id: int):
         <div style="text-align: center; margin-top: 15px;">
             <a href="/whatsapp-share/{patient_id}/{test_id}" target="_blank" class="no-print"
                style="display:inline-block; background:#25D366; color:#fff; padding:10px 22px; border-radius:8px; font-weight:700; font-size:14px; text-decoration:none;">
-                📲 Share Report on WhatsApp
+                📲 Share This Report on WhatsApp
+            </a>
+            <a href="/whatsapp-share-multi/{patient_id}" target="_blank" class="no-print"
+               style="display:inline-block; background:#128C7E; color:#fff; padding:10px 22px; border-radius:8px; font-weight:700; font-size:14px; text-decoration:none; margin-left:8px;">
+                📲 Send All Saved Reports
             </a>
         </div>
         """
@@ -8691,6 +8695,7 @@ def patient_results(request: Request, patient_id: int, updated: Optional[str] = 
                 """ if has_results else ""
 
                 whatsapp_btn_html = f"""
+                                <label title="Include in 'Send Selected'" style="display: flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 600; color: #166534; cursor: pointer; margin: 0;"><input type="checkbox" class="wa-pick" value="{t_id}" checked onchange="waCount()" style="width: 14px; height: 14px; margin: 0;"> Select</label>
                                 <a href="/whatsapp-share/{p_id}/{t_id}" target="_blank" title="Send this report to the patient on WhatsApp" style="background: #25D366; color: white; border: none; padding: 6px 14px; border-radius: 6px; font-weight: 600; font-size: 12px; cursor: pointer; text-decoration: none; display: flex; align-items: center; gap: 5px;">
                                     <i class="fa-brands fa-whatsapp"></i> WhatsApp
                                 </a>
@@ -8808,6 +8813,38 @@ def patient_results(request: Request, patient_id: int, updated: Optional[str] = 
     center_select_html = _build_center_select_html(cursor, p_center, "center", "")
 
     conn.close()
+
+    wa_multi_bar_html = """
+    <div id="wa-multi-bar" style="display:none; align-items:center; flex-wrap:wrap; gap:12px; background:#f0fdf4; border:1px solid #bbf7d0; border-radius:10px; padding:12px 16px; margin-bottom:18px;">
+        <div style="display:flex; align-items:center; gap:8px; font-weight:700; color:#166534; font-size:14px;">
+            <i class="fa-brands fa-whatsapp" style="font-size:20px; color:#25D366;"></i> Send reports via WhatsApp
+        </div>
+        <label style="display:flex; align-items:center; gap:6px; font-size:13px; font-weight:600; color:#166534; cursor:pointer; margin:0;">
+            <input type="checkbox" id="wa-all" checked onchange="waToggleAll(this)" style="width:15px; height:15px; margin:0;"> Select all
+        </label>
+        <button type="button" onclick="waSendSelected()" style="margin-left:auto; background:#25D366; color:#fff; border:none; padding:9px 20px; border-radius:8px; font-weight:700; font-size:13px; cursor:pointer; display:flex; align-items:center; gap:8px;">
+            <i class="fa-brands fa-whatsapp"></i> Send Selected (<span id="wa-count">0</span>) in one message
+        </button>
+    </div>
+    <script>
+    function waPicks() { return Array.prototype.slice.call(document.querySelectorAll('.wa-pick')); }
+    function waCount() {
+        var p = waPicks(), n = 0;
+        p.forEach(function (c) { if (c.checked) n++; });
+        var el = document.getElementById('wa-count'); if (el) el.textContent = n;
+        var all = document.getElementById('wa-all'); if (all) all.checked = (p.length > 0 && n === p.length);
+    }
+    function waToggleAll(cb) { waPicks().forEach(function (c) { c.checked = cb.checked; }); waCount(); }
+    function waSendSelected() {
+        var ids = waPicks().filter(function (c) { return c.checked; }).map(function (c) { return c.value; });
+        if (!ids.length) { alert('Please tick at least one report to send.'); return; }
+        window.open('/whatsapp-share-multi/__PID__?tests=' + ids.join(','), '_blank');
+    }
+    document.addEventListener('DOMContentLoaded', function () {
+        if (waPicks().length) { var b = document.getElementById('wa-multi-bar'); if (b) b.style.display = 'flex'; waCount(); }
+    });
+    </script>
+    """.replace("__PID__", str(patient_id))
 
     is_verified = (total_tests > 0 and completed_count == total_tests)
     status_badge = """
@@ -8969,6 +9006,7 @@ def patient_results(request: Request, patient_id: int, updated: Optional[str] = 
                     <h3 style="margin-bottom: 25px;">
                         <span><i class="fa-solid fa-flask"></i> Assigned Tests, Results & Comments</span>
                     </h3>
+                    {wa_multi_bar_html}
                     {categories_html}
                 </div>
             </div>
@@ -9671,6 +9709,93 @@ def whatsapp_share_report(patient_id: int, test_id: int, request: Request):
         f"You can view and download your report using this secure link:\n"
         f"🔗 {report_url}\n\n"
         f"Thank you!"
+    )
+    phone = normalize_wa_phone(patient.get("phone") or patient.get("telephone") or patient.get("mobile"))
+    wa_url = "https://api.whatsapp.com/send?" + (f"phone={phone}&" if phone else "") + f"text={quote(message)}"
+    return RedirectResponse(url=wa_url, status_code=303)
+
+
+@app.get("/whatsapp-share-multi/{patient_id}")
+def whatsapp_share_multi(patient_id: int, request: Request, tests: str = ""):
+    """One WhatsApp message with a secure (letterhead) link for every selected report
+    of the patient. ?tests=1,2,3 = chosen tests; no value = all tests with saved results."""
+    if not (user_can(request, "can_edit_results") or user_can(request, "can_view_reports")
+            or user_can(request, "reports") or user_can(request, "share_reports")):
+        return render_locked_page("Share Reports")
+
+    wanted = []
+    for part in str(tests or "").split(","):
+        part = part.strip()
+        if part.isdigit():
+            wanted.append(int(part))
+
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    chosen = []
+    try:
+        cursor.execute("SELECT * FROM patients WHERE id = ?", (patient_id,))
+        p_row = cursor.fetchone()
+        if not p_row:
+            return HTMLResponse("<h3>Patient not found!</h3>", status_code=404)
+        p_cols = [desc[0] for desc in cursor.description]
+        patient = dict(zip(p_cols, p_row))
+        if bool(patient.get("is_cancelled")):
+            return render_cancelled_bill_page(f"PRI-{patient_id:04d}")
+
+        cursor.execute("""
+            SELECT pat.test_id, pat.result, COALESCE(t.test_name, 'Test') AS test_name
+            FROM patient_assigned_tests pat
+            LEFT JOIN tests t ON pat.test_id = t.id
+            WHERE pat.patient_id = ?
+            ORDER BY pat.id
+        """, (patient_id,))
+        assigned = cursor.fetchall()
+
+        seen = set()
+        for r in assigned:
+            tid, main_res, tname = r[0], r[1], r[2]
+            if tid in seen:
+                continue
+            if wanted:
+                if tid not in wanted:
+                    continue
+            else:
+                saved = bool(main_res and str(main_res).strip())
+                if not saved:
+                    cursor.execute(
+                        "SELECT 1 FROM patient_parameter_results WHERE patient_id = ? AND test_id = ? "
+                        "AND TRIM(COALESCE(result_value, '')) <> '' LIMIT 1", (patient_id, tid))
+                    saved = cursor.fetchone() is not None
+                if not saved:
+                    continue
+            seen.add(tid)
+            chosen.append((tid, str(tname or "Test").strip()))
+    finally:
+        conn.close()
+
+    if not chosen:
+        return HTMLResponse(
+            "<h3 style='font-family:Arial;text-align:center;margin-top:60px;'>No saved reports found. Please save the results first, then share.</h3>",
+            status_code=400)
+
+    base = _public_base_url(request)
+    lines = []
+    for idx, (tid, tname) in enumerate(chosen, start=1):
+        token = _get_or_create_report_qr_token(patient_id, tid)
+        if not token:
+            continue
+        lines.append(f"{idx}. *{tname}*\n\U0001F517 {base}/public-report/{token}")
+    if not lines:
+        return HTMLResponse("<h3>Could not create the report links.</h3>", status_code=500)
+
+    full_name = f"{patient.get('title') or ''} {patient.get('name') or ''}".strip() or "Patient"
+    plural = len(lines) > 1
+    message = (
+        f"Hello {full_name},\n"
+        f"Your test {'reports' if plural else 'report'} from Prime Medical Laboratory {'are' if plural else 'is'} now ready.\n"
+        f"You can view and download {'them' if plural else 'it'} using the secure {'links' if plural else 'link'} below:\n\n"
+        + "\n\n".join(lines)
+        + "\n\nThank you!"
     )
     phone = normalize_wa_phone(patient.get("phone") or patient.get("telephone") or patient.get("mobile"))
     wa_url = "https://api.whatsapp.com/send?" + (f"phone={phone}&" if phone else "") + f"text={quote(message)}"
