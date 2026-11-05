@@ -9577,8 +9577,190 @@ def _build_public_report_html(patient_id: int, test_id: int, request: Request):
     return built
 
 
+def _wa_greeting(title: str, name: str) -> str:
+    """Polite Sri Lankan-style salutation: 'Dear Mr. Silva,' / 'Dear Sir/Madam,'."""
+    who = f"{str(title or '').strip()} {str(name or '').strip()}".strip()
+    return f"Dear {who}," if who else "Dear Sir/Madam,"
+
+
+_BUNDLE_TABLE_READY = False
+
+
+def _ensure_bundle_table(cursor) -> None:
+    global _BUNDLE_TABLE_READY
+    if _BUNDLE_TABLE_READY:
+        return
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS patient_report_bundle_tokens (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            token TEXT UNIQUE NOT NULL,
+            patient_id INTEGER UNIQUE NOT NULL,
+            created_at TEXT
+        )
+    """)
+    _BUNDLE_TABLE_READY = True
+
+
+def _get_or_create_bundle_token(patient_id: int):
+    """One stable, unguessable token per patient = ONE link for all reports."""
+    conn = None
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        _ensure_bundle_table(cursor)
+        cursor.execute("SELECT token FROM patient_report_bundle_tokens WHERE patient_id = ? LIMIT 1", (patient_id,))
+        row = cursor.fetchone()
+        if row:
+            return row[0]
+        cursor.execute(
+            "INSERT OR IGNORE INTO patient_report_bundle_tokens (token, patient_id, created_at) VALUES (?, ?, ?)",
+            (secrets.token_urlsafe(24), patient_id, now_colombo().isoformat(timespec="seconds")),
+        )
+        conn.commit()
+        cursor.execute("SELECT token FROM patient_report_bundle_tokens WHERE patient_id = ? LIMIT 1", (patient_id,))
+        row = cursor.fetchone()
+        return row[0] if row else None
+    except Exception:
+        return None
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def _resolve_bundle_token(token: str):
+    if not token or not _QR_TOKEN_RE.match(token):
+        return None
+    conn = None
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        _ensure_bundle_table(cursor)
+        cursor.execute("SELECT patient_id FROM patient_report_bundle_tokens WHERE token = ? LIMIT 1", (token,))
+        row = cursor.fetchone()
+        return row[0] if row else None
+    except Exception:
+        return None
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+@app.get("/public-report/all/{bundle_token}", response_class=HTMLResponse)
+def public_report_bundle(bundle_token: str, request: Request):
+    """Public page listing ALL saved reports of one patient (single WhatsApp link)."""
+    invalid = lambda: _public_message_page(
+        "Report link invalid",
+        "This report link is invalid or no longer available. Please contact the laboratory.",
+        404,
+    )
+    patient_id = _resolve_bundle_token(bundle_token)
+    if not patient_id:
+        return invalid()
+
+    conn = get_db_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM patients WHERE id = ?", (patient_id,))
+        prow = cursor.fetchone()
+        if not prow:
+            return invalid()
+        pd = dict(zip([d[0] for d in cursor.description], prow))
+        if str(pd.get("is_cancelled") or "0").strip().lower() in ("1", "true", "yes"):
+            return invalid()
+        p_name = str(pd.get("name") or pd.get("patient_name") or pd.get("full_name") or "").strip()
+        p_title = str(pd.get("title") or pd.get("salutation") or "").strip()
+        cursor.execute("""
+            SELECT pat.test_id, pat.result, COALESCE(t.test_name, 'Test') AS test_name
+            FROM patient_assigned_tests pat
+            LEFT JOIN tests t ON pat.test_id = t.id
+            WHERE pat.patient_id = ? ORDER BY pat.id
+        """, (patient_id,))
+        assigned = cursor.fetchall()
+        chosen, seen = [], set()
+        for r in assigned:
+            tid = r[0]
+            if tid in seen:
+                continue
+            saved = bool(r[1] and str(r[1]).strip())
+            if not saved:
+                try:
+                    cursor.execute("SELECT 1 FROM patient_parameter_results WHERE patient_id = ? AND test_id = ? AND TRIM(COALESCE(result_value, '')) <> '' LIMIT 1", (patient_id, tid))
+                    saved = cursor.fetchone() is not None
+                except Exception:
+                    saved = False
+            if not saved:
+                continue
+            seen.add(tid)
+            chosen.append((tid, str(r[2] or "Test").strip()))
+    finally:
+        conn.close()
+
+    cards = []
+    for tid, tname in chosen:
+        tok = _get_or_create_report_qr_token(patient_id, tid)
+        if not tok:
+            continue
+        st = html.escape(tok, quote=True)
+        cards.append(
+            f'''<section class="rep">
+            <div class="rep-head">{html.escape(tname)}</div>
+            <div class="rep-box"><iframe class="rep-frame" src="/public-report/{st}?embed=1" title="{html.escape(tname, quote=True)}" scrolling="no" loading="eager"></iframe></div>
+            <div class="rep-dl"><a href="/public-report/{st}/download">&#128196; Download PDF &ndash; {html.escape(tname)}</a></div>
+            </section>'''
+        )
+    if not cards:
+        return _public_message_page("No reports yet", "Your reports are not ready yet. Please contact the laboratory.", 404)
+
+    who = html.escape(f"{p_title} {p_name}".strip())
+    page = f"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Your Reports - Prime Medical Laboratory</title>
+<style>
+body{{font-family:Arial,sans-serif;background:#e9eef7;color:#1b2559;margin:0;padding:14px 8px 30px;}}
+.wrap{{max-width:794px;margin:0 auto;}}
+.top{{text-align:center;margin:6px 0 14px;}}
+.top h2{{margin:0 0 4px;font-size:19px;}}
+.top p{{margin:0;color:#707eae;font-size:13px;}}
+.rep{{margin:0 0 26px;}}
+.rep-head{{font-weight:bold;font-size:14px;margin:0 2px 6px;}}
+.rep-box{{width:100%;overflow:hidden;position:relative;background:#fff;border:1px solid #cbd5e1;border-radius:6px;box-shadow:0 2px 8px rgba(0,0,0,.08);}}
+.rep-frame{{width:794px;border:0;background:#fff;display:block;height:1123px;transform-origin:top left;}}
+.rep-dl{{text-align:center;margin-top:10px;}}
+.rep-dl a{{display:inline-block;background:#0f4c81;color:#fff;padding:11px 22px;border-radius:8px;text-decoration:none;font-weight:bold;font-size:14px;}}
+</style></head>
+<body><div class="wrap">
+<div class="top"><h2>PRIME MEDICAL LABORATORY</h2>
+<p>{('Reports for ' + who + ' &mdash; ') if who else ''}{len(cards)} report{'s' if len(cards) != 1 else ''}</p></div>
+{''.join(cards)}
+</div>
+<script>
+var W=794;
+function fit(f){{try{{var d=f.contentDocument;if(!d)return;var box=f.parentNode;
+var sc=Math.min(1,box.clientWidth/W);
+f.style.height='auto';
+var h=Math.max(d.documentElement.scrollHeight,d.body?d.body.scrollHeight:0);
+f.style.height=h+'px';
+f.style.transform='scale('+sc+')';
+f.style.marginLeft=Math.max(0,(box.clientWidth-W*sc)/2)+'px';
+box.style.height=(h*sc)+'px';}}catch(e){{}}}}
+document.querySelectorAll('.rep-frame').forEach(function(f){{
+  f.addEventListener('load',function(){{fit(f);setTimeout(function(){{fit(f);}},400);setTimeout(function(){{fit(f);}},1500);}});
+}});
+window.addEventListener('resize',function(){{document.querySelectorAll('.rep-frame').forEach(fit);}});
+</script>
+</body></html>"""
+    return HTMLResponse(page, headers=dict(PUBLIC_REPORT_HEADERS))
+
+
 @app.get("/public-report/{token}", response_class=HTMLResponse)
-def public_report_view(token: str, request: Request):
+def public_report_view(token: str, request: Request, embed: int = 0):
     """Public, unauthenticated, READ-ONLY view of exactly one report, reached
     from the QR code. Access = possession of the random token. It ignores any
     cookies, sets none, and exposes no staff controls or other patient data."""
@@ -9623,6 +9805,15 @@ def public_report_view(token: str, request: Request):
     </div>
     """
 
+    if embed:
+        public_bar = ""
+        head_css = head_css.replace(
+            "body{padding-bottom:76px !important;}",
+            "body{padding:0 !important;margin:0 !important;background:#fff !important;}"
+            ".report-page{box-shadow:none !important;margin:0 !important;}",
+        )
+    else:
+        head_css = '<meta name="viewport" content="width=840">' + head_css
     if "</head>" in built:
         built = built.replace("</head>", head_css + "</head>", 1)
     else:
@@ -9702,13 +9893,14 @@ def whatsapp_share_report(patient_id: int, test_id: int, request: Request):
         return HTMLResponse("<h3>Could not create the report link.</h3>", status_code=500)
 
     report_url = f"{_public_base_url(request)}/public-report/{token}"
-    full_name = f"{patient.get('title') or ''} {patient.get('name') or ''}".strip() or "Patient"
+    greet = _wa_greeting(patient.get("title"), patient.get("name"))
     message = (
-        f"Hello {full_name},\n"
+        f"{greet}\n\n"
         f"Your test report from Prime Medical Laboratory is now ready.\n"
         f"You can view and download your report using this secure link:\n"
         f"🔗 {report_url}\n\n"
-        f"Thank you!"
+        f"Thank you for choosing Prime Medical Laboratory.\n"
+        f"Best regards,\nPrime Medical Laboratory"
     )
     phone = normalize_wa_phone(patient.get("phone") or patient.get("telephone") or patient.get("mobile"))
     wa_url = "https://api.whatsapp.com/send?" + (f"phone={phone}&" if phone else "") + f"text={quote(message)}"
@@ -9779,23 +9971,20 @@ def whatsapp_share_multi(patient_id: int, request: Request, tests: str = ""):
             status_code=400)
 
     base = _public_base_url(request)
-    lines = []
-    for idx, (tid, tname) in enumerate(chosen, start=1):
-        token = _get_or_create_report_qr_token(patient_id, tid)
-        if not token:
-            continue
-        lines.append(f"{idx}. *{tname}*\n\U0001F517 {base}/public-report/{token}")
-    if not lines:
-        return HTMLResponse("<h3>Could not create the report links.</h3>", status_code=500)
+    bundle = _get_or_create_bundle_token(patient_id)
+    if not bundle:
+        return HTMLResponse("<h3>Could not create the report link.</h3>", status_code=500)
+    all_url = f"{base}/public-report/all/{bundle}"
 
-    full_name = f"{patient.get('title') or ''} {patient.get('name') or ''}".strip() or "Patient"
-    plural = len(lines) > 1
+    greet = _wa_greeting(patient.get("title"), patient.get("name"))
+    plural = len(chosen) > 1
     message = (
-        f"Hello {full_name},\n"
+        f"{greet}\n\n"
         f"Your test {'reports' if plural else 'report'} from Prime Medical Laboratory {'are' if plural else 'is'} now ready.\n"
-        f"You can view and download {'them' if plural else 'it'} using the secure {'links' if plural else 'link'} below:\n\n"
-        + "\n\n".join(lines)
-        + "\n\nThank you!"
+        f"You can view and download {'all your reports' if plural else 'your report'} using this single secure link:\n"
+        f"\U0001F517 {all_url}\n\n"
+        f"Thank you for choosing Prime Medical Laboratory.\n"
+        f"Best regards,\nPrime Medical Laboratory"
     )
     phone = normalize_wa_phone(patient.get("phone") or patient.get("telephone") or patient.get("mobile"))
     wa_url = "https://api.whatsapp.com/send?" + (f"phone={phone}&" if phone else "") + f"text={quote(message)}"
