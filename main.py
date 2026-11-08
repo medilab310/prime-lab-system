@@ -5229,6 +5229,52 @@ body {{ font-family: 'Inter','Segoe UI',Arial,sans-serif; font-size: 14px; paddi
 .sel-pkg .pt {{ font-size: 12.5px; color: var(--muted,#475569); padding: 3px 0 3px 22px; border-top: 1px dashed #fde68a; }}
 .sel-pkg .pt em {{ color: var(--muted,#94a3b8); font-size: 11px; }}
 .sel-sub {{ font-size: 11px; font-weight: 800; color: var(--muted,#64748b); text-transform: uppercase; margin: 8px 0 3px; letter-spacing: .4px; }}
+/* ---- standard look: soft medical pattern + side panels (wide screens) ---- */
+.reg-wrap {{
+    position: relative; display: grid; align-items: start; gap: 20px;
+    grid-template-columns: minmax(0,1fr) minmax(0,640px) minmax(0,1fr);
+    padding: 16px 12px; border-radius: 18px;
+    background: linear-gradient(135deg, var(--primary-soft,#eaf2fb), transparent 65%);
+}}
+.reg-wrap::before {{
+    content: ""; position: absolute; inset: 0; border-radius: 18px; pointer-events: none;
+    background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='96' height='96' viewBox='0 0 96 96'><g fill='none' stroke='%230f4c81' stroke-opacity='.075' stroke-width='2' stroke-linecap='round'><path d='M48 32v20M38 42h20'/><circle cx='13' cy='15' r='5'/><path d='M74 70l7 7M81 70l-7 7'/><path d='M10 76q6-8 12 0t12 0'/><circle cx='80' cy='18' r='2'/></g></svg>");
+}}
+[data-theme="dark"] .reg-wrap::before {{
+    background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='96' height='96' viewBox='0 0 96 96'><g fill='none' stroke='%237dd3fc' stroke-opacity='.09' stroke-width='2' stroke-linecap='round'><path d='M48 32v20M38 42h20'/><circle cx='13' cy='15' r='5'/><path d='M74 70l7 7M81 70l-7 7'/><path d='M10 76q6-8 12 0t12 0'/><circle cx='80' cy='18' r='2'/></g></svg>");
+}}
+.reg-wrap > * {{ position: relative; z-index: 1; }}
+.reg-wrap .form-card {{ width: 100%; margin: 0; }}
+.reg-side {{
+    background: var(--card,#fff); border: 1px solid var(--border,#dbe4ef); border-radius: 14px;
+    padding: 14px 16px; box-shadow: var(--shadow,0 6px 20px rgba(15,76,129,.1)); color: var(--text,#1e293b);
+    font-size: 13px; max-width: 300px; width: 100%;
+}}
+.reg-left {{ justify-self: end; }}
+.reg-right {{ justify-self: start; }}
+.rs-brand {{ font-size: 19px; font-weight: 800; line-height: 1.15; color: var(--primary,#0f4c81); }}
+.rs-brand small {{ display: block; font-size: 11.5px; letter-spacing: 1.4px; color: var(--muted,#64748b); margin-top: 3px; }}
+.rs-stat {{ display: flex; align-items: baseline; gap: 10px; padding: 9px 0; border-top: 1px solid var(--border,#e2e8f0); margin-top: 10px; }}
+.rs-stat b {{ font-size: 26px; font-weight: 800; color: var(--text,#0f2744); }}
+.rs-stat span {{ color: var(--muted,#64748b); font-weight: 600; }}
+.rs-tip {{ border-top: 1px solid var(--border,#e2e8f0); padding-top: 10px; }}
+.rs-tip ul {{ margin: 6px 0 0; padding-left: 18px; color: var(--muted,#64748b); line-height: 1.55; }}
+.rs-h {{ font-size: 13px; font-weight: 800; text-transform: uppercase; letter-spacing: .4px; color: var(--primary,#0f4c81); margin-bottom: 8px; display: flex; justify-content: space-between; }}
+#rsList {{ max-height: 460px; overflow-y: auto; }}
+.rs-row {{ display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 0; border-top: 1px solid var(--border,#e2e8f0); }}
+.rs-row b {{ display: block; font-size: 13.5px; }}
+.rs-row small {{ color: var(--muted,#64748b); font-size: 11.5px; }}
+.rs-row a {{ color: var(--primary,#0f4c81); font-weight: 700; font-size: 12px; text-decoration: none; white-space: nowrap; }}
+.rs-row a:hover {{ text-decoration: underline; }}
+.rs-empty {{ color: var(--muted,#64748b); font-style: normal; }}
+@media (max-width: 1400px) {{
+    .reg-wrap {{ grid-template-columns: minmax(0,640px); justify-content: center; }}
+    .reg-side {{ display: none; }}
+}}
+@media (max-width: 600px) {{
+    .reg-wrap {{ padding: 0; background: none; display: block; }}
+    .reg-wrap::before {{ display: none; }}
+}}
 .ok-banner {{
     background: #dcfce7; color: #166534; padding: 9px 12px; border-radius: 10px; margin-bottom: 12px;
     border: 1px solid #bbf7d0; font-weight: 700; font-size: 14px; text-align: center;
@@ -5250,6 +5296,8 @@ body {{ font-family: 'Inter','Segoe UI',Arial,sans-serif; font-size: 14px; paddi
         </style>
     </head>
     <body>
+        <div class="reg-wrap">
+        <aside class="reg-side reg-left"><div class="rs-brand">PRIME<small>MEDICAL LABORATORY</small></div><div class="rs-stat"><b id="rsCount">0</b><span>Registered today</span></div><div class="rs-stat"><b>#{next_id}</b><span>Next Ref No</span></div><div class="rs-tip"><b>Quick tips</b><ul><li>Type the phone number first - returning patients auto-fill.</li><li>Tick a package to add all its tests.</li><li>After saving, use Go to Billing to take the payment.</li></ul></div></aside>
         <div class="form-card">
             <a href="/dashboard" class="back-link">&larr; Back to Dashboard</a>
             <h2>
@@ -5337,6 +5385,8 @@ body {{ font-family: 'Inter','Segoe UI',Arial,sans-serif; font-size: 14px; paddi
 
                 <button type="submit" class="btn-save">Save & Register Patient</button>
             </form>
+        </div>
+        <aside class="reg-side reg-right"><div class="rs-h"><span>Today's Registrations</span><span id="rsN"></span></div><div id="rsList"><em class="rs-empty">Loading...</em></div></aside>
         </div>
 
         <script>
@@ -5498,6 +5548,29 @@ body {{ font-family: 'Inter','Segoe UI',Arial,sans-serif; font-size: 14px; paddi
                 if (n === 0) return confirm("No tests are selected. Save this patient without any tests?");
                 return true;
             }}
+
+            
+(async function loadToday() {{
+    try {{
+        const r = await fetch('/api/registrations/today');
+        const d = await r.json();
+        if (!d.ok) return;
+        const cnt = document.getElementById('rsCount'); if (cnt) cnt.textContent = d.total;
+        const n = document.getElementById('rsN'); if (n) n.textContent = d.total;
+        const list = document.getElementById('rsList'); if (!list) return;
+        list.innerHTML = '';
+        if (!d.items.length) {{ list.innerHTML = '<em class="rs-empty">No patients registered yet today.</em>'; return; }}
+        d.items.forEach(p => {{
+            const row = document.createElement('div'); row.className = 'rs-row';
+            const left = document.createElement('div');
+            const b = document.createElement('b'); b.textContent = p.name;
+            const sm = document.createElement('small'); sm.textContent = p.ref + ' \u00b7 ' + p.time + ' \u00b7 ' + p.tests + ' test(s)';
+            left.appendChild(b); left.appendChild(sm); row.appendChild(left);
+            if (d.can_bill) {{ const a = document.createElement('a'); a.href = '/billing?pid=' + p.id; a.textContent = 'Billing \u2192'; row.appendChild(a); }}
+            list.appendChild(row);
+        }});
+    }} catch (e) {{}}
+}})();
 
             window.onload = function() {{ autoSelectGender(); updateSelected(); }};
         </script>
@@ -10943,6 +11016,36 @@ def billing_page(request: Request, view: str = "counter", pid: int = 0, q: str =
     if view == "summary":
         return HTMLResponse(_render_billing_summary(request, day))
     return HTMLResponse(_render_billing_counter(request, pid))
+
+
+# ------------------- TODAY'S REGISTRATIONS (registration side panel) -----
+@app.get("/api/registrations/today")
+def api_registrations_today(request: Request):
+    current_user = get_current_user(request)
+    if not user_has_access(current_user, "add_patient"):
+        return JSONResponse({"ok": False}, status_code=403)
+    conn = get_db_connection()
+    try:
+        cur = conn.cursor()
+        today = now_colombo().date().isoformat()
+        cur.execute(f"SELECT COUNT(*) FROM patients WHERE {_BILL_ACTIVE_SQL} AND substr(created_at, 1, 10) = ?", (today,))
+        total = int(cur.fetchone()[0] or 0)
+        cur.execute(
+            f"SELECT p.id, p.title, p.name, p.created_at, "
+            f"(SELECT COUNT(*) FROM patient_assigned_tests a WHERE a.patient_id = p.id) AS n "
+            f"FROM patients p WHERE {_BILL_ACTIVE_SQL.replace('is_cancelled', 'p.is_cancelled')} "
+            f"AND substr(p.created_at, 1, 10) = ? ORDER BY p.id DESC LIMIT 30", (today,))
+        items = []
+        for r in cur.fetchall():
+            try:
+                tm = datetime.fromisoformat(str(r["created_at"])).strftime("%I:%M %p")
+            except Exception:
+                tm = ""
+            items.append({"id": r["id"], "ref": _bill_ref(r["id"]), "time": tm, "tests": int(r["n"] or 0),
+                          "name": f"{(r['title'] or '').strip()} {(r['name'] or '').strip()}".strip()})
+        return {"ok": True, "total": total, "items": items, "can_bill": user_can(request, "cashier_billing")}
+    finally:
+        conn.close()
 
 
 # ---------------------------- WHATSAPP BILL ------------------------
