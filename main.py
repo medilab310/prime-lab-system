@@ -498,9 +498,34 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 # mount below. FileResponse 404s cleanly if a file is ever missing,
 # instead of crashing the app - same defensive pattern used elsewhere
 # in this file for optional assets.
+_IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg")
+_IMAGE_STEM_ALIASES = {
+    "signature": ("mlt_signature", "mlt-signature", "mlt-sinature", "mlt_sinature", "signature"),
+}
+
+
+def _find_image_file(stem: str):
+    """Looks in static/ first, then next to main.py, for stem.<any image ext>
+    (case-insensitive). Works whether the file is .png, .jpg, .jpeg, .webp..."""
+    stems = _IMAGE_STEM_ALIASES.get(stem, (stem,))
+    for folder in (os.path.join(BASE_DIR, "static"), BASE_DIR):
+        try:
+            names = os.listdir(folder)
+        except OSError:
+            continue
+        lower = {n.lower(): n for n in names}
+        for st in stems:
+            for ext in _IMAGE_EXTS:
+                real = lower.get((st + ext).lower())
+                if real and os.path.isfile(os.path.join(folder, real)):
+                    return os.path.join(folder, real)
+    return None
+
+
 def _root_image_response(filename: str):
-    path = os.path.join(BASE_DIR, filename)
-    if not os.path.isfile(path):
+    stem = os.path.splitext(filename)[0]
+    path = _find_image_file(stem)
+    if not path:
         return HTMLResponse(f"<h3>{filename} not found on server.</h3>", status_code=404)
     return FileResponse(path)
 
@@ -921,12 +946,13 @@ LOGOUT_SYNC_SCRIPT = """
         }
     });
 
-    // NOTE: the old "username cookie missing -> force logout" check was
-    // removed. It caused false auto-logouts when browsers dropped the
-    // non-HttpOnly username cookie (especially mobile). The server-side
-    // require_server_session middleware now handles auth: if the session
-    // is invalid it redirects to /login on the next request. Cross-tab
-    // logout sync below still works via the storage event.
+    // If the cookie has already disappeared (for example after logout in
+    // another tab), also protect the currently opened page on load.
+    if (!isLoginPage && !document.cookie.split("; ").some(function (c) {
+        return c.indexOf("username=") === 0 && c.substring(9) !== "";
+    })) {
+        forceLogout();
+    }
 })();
 </script>
 """
@@ -1488,7 +1514,7 @@ def _shell_header_html(user: dict) -> str:
     <button class="ms-burger" id="msBurger" type="button" aria-label="Menu"><i class="fa-solid fa-bars"></i></button>
     <a href="/dashboard" class="ms-brandlink">
       <div class="ms-logo"><i class="fa-solid fa-flask-vial"></i></div>
-      <div class="ms-brandtxt"><h1>PRIME MEDICAL LABORATORY</h1><p>Patient &amp; Laboratory Report Management System</p></div>
+      <div class="ms-brandtxt"><h1>MEDISTAR MEDICAL LABORATORY</h1><p>Patient &amp; Laboratory Report Management System</p></div>
     </a>
   </div>
   <div class="ms-hright">
@@ -1594,7 +1620,7 @@ def wrap_page_in_shell(page_html: str, user: dict, path: str, query: str):
     if title_m:
         page_title = html.unescape(re.sub(r"<[^>]+>", "", title_m.group(1))).strip()
         page_title = re.sub(r"^Lab System\s*-\s*", "", page_title)
-        page_title = re.sub(r"\s*-\s*PRIME MEDICAL LABORATORY.*$", "", page_title)
+        page_title = re.sub(r"\s*-\s*MEDISTAR MEDICAL LABORATORY.*$", "", page_title)
 
     # Remove every "Back to Dashboard" style link - the sidebar replaces them.
     body_inner = _RE_SHELL_DASH_LINK.sub("", body_inner)
@@ -1723,7 +1749,7 @@ def login_page(error: str = ""):
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>PRIME MEDICAL LABORATORY - Login</title>
+<title>MEDISTAR MEDICAL LABORATORY - Login</title>
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
 <script>
   (function () { try { var t = localStorage.getItem('lab_theme'); if (t && t !== 'light') document.documentElement.setAttribute('data-theme', t); } catch (e) {} })();
@@ -1767,8 +1793,8 @@ def login_page(error: str = ""):
 <body>
   <div class="login-card">
     <div class="card-top">
-      <img src="/logo.png" alt="Prime Medical Laboratory Logo" class="login-logo">
-      <h2>PRIME MEDICAL LABORATORY</h2>
+      <img src="/logo.png" alt="Medistar Medical Laboratory Logo" class="login-logo">
+      <h2>MEDISTAR MEDICAL LABORATORY</h2>
       <p>Patient &amp; Laboratory Report Management System</p>
     </div>
     <div class="card-body">
@@ -2204,31 +2230,7 @@ def format_age_components(age_years, age_months, age_days) -> str:
 
 
 CULTURE_TEST_MARKERS = ("culture", "abst", "sensitivity", "c/s", "c & s")
-ABST_SECTION_MARKERS = ("abst", "antibiotic", "sensitivity", "sensitivities", "susceptibility", "sensitive", "resistant")
-# Stricter markers, used only to decide whether to SHOW the "Hide ABST" tick
-# box for a test (so e.g. "High Sensitivity CRP" never gets one).
-ABST_STRONG_MARKERS = ("abst", "antibiotic")
-
-# Small script dropped inside a result-entry form: typing "No growth" in any
-# result box ticks "Hide ABST" automatically (the operator can still untick).
-ABST_AUTO_TICK_JS = r"""
-<script>
-(function(){
-  var s = document.currentScript; if (!s) return;
-  var form = s.closest('form'); if (!form) return;
-  var box = form.querySelector('input[type=checkbox][name^="hide_abst"]');
-  if (!box || box.disabled) return;
-  var touched = false;
-  box.addEventListener('change', function(){ touched = true; });
-  var re = /no\s*growth|nil\s*growth|no\s*organisms?|sterile/i;
-  form.addEventListener('input', function(e){
-    var t = e.target;
-    if (touched || !t || t.type !== 'text') return;
-    if (re.test(t.value || '')) box.checked = true;
-  });
-})();
-</script>
-"""
+ABST_SECTION_MARKERS = ("abst", "antibiotic", "sensitivity", "sensitivities", "susceptibility")
 
 
 def test_is_culture(test_name) -> bool:
@@ -2246,47 +2248,6 @@ def is_abst_section_marker(param_name) -> bool:
     if not name:
         return False
     return any(marker in name for marker in ABST_SECTION_MARKERS)
-
-
-def test_has_abst_params(cursor, test_id) -> bool:
-    """True when the test's parameter list contains an ABST / Antibiotic
-    heading row, even if the test name itself has no 'culture' keyword."""
-    for tbl in ("test_parameters", "parameters", "sub_tests", "test_fields"):
-        for col in ("parameter_name", "name", "param_name"):
-            try:
-                cursor.execute(f"SELECT {col} FROM {tbl} WHERE test_id = ?", (test_id,))
-                rows = cursor.fetchall()
-            except Exception:
-                continue
-            if rows:
-                return any(
-                    any(m in str(r[0] or "").lower() for m in ABST_STRONG_MARKERS)
-                    for r in rows
-                )
-    return False
-
-
-def normalize_wa_phone(raw) -> str:
-    """Patient phone -> international digits for WhatsApp (Sri Lanka default)."""
-    digits = re.sub(r"\D", "", str(raw or ""))
-    if not digits:
-        return ""
-    if digits.startswith("00"):
-        digits = digits[2:]
-    if digits.startswith("94") and len(digits) == 11:
-        return digits
-    if digits.startswith("0") and len(digits) == 10:
-        return "94" + digits[1:]
-    if len(digits) == 9:
-        return "94" + digits
-    return digits
-
-
-def _public_base_url(request: Request) -> str:
-    base = str(request.base_url).rstrip("/")
-    if request.headers.get("x-forwarded-proto", "").lower() == "https" and base.startswith("http://"):
-        base = "https://" + base[len("http://"):]
-    return base
 
 
 def clean_display_range(ref_range, unit):
@@ -4340,7 +4301,7 @@ def reports_page(request: Request, start_date: str = "", end_date: str = "", rep
     <body>
         <div class="header no-print">
             <div>
-                <h2>PRIME MEDICAL LABORATORY - REPORTS</h2>
+                <h2>MEDISTAR MEDICAL LABORATORY - REPORTS</h2>
             </div>
             <div>
                 <a href="/reports/sales-analytics" class="btn-secondary" style="padding: 6px 14px; font-size: 13px; background:#27ae60; margin-right:8px;">💰 Sales & Financial Analytics</a>
@@ -4382,7 +4343,7 @@ def reports_page(request: Request, start_date: str = "", end_date: str = "", rep
                         <p style="margin: 4px 0 0 0; font-size: 12px; color: var(--text-muted);">{date_line}</p>
                     </div>
                     <div>
-                        <span style="font-size: 12px; font-weight: bold; color: var(--text-muted);">PRIME MEDICAL LABORATORY</span>
+                        <span style="font-size: 12px; font-weight: bold; color: var(--text-muted);">MEDISTAR MEDICAL LABORATORY</span>
                     </div>
                 </div>
 
@@ -4491,7 +4452,7 @@ def _render_cancel_bills_tab(conn, cursor, search, msg):
     for r in rows:
         p_id = r["patient_id"]
         p_name = f"{(r['title'] or '').strip()} {(r['name'] or '').strip()}".strip()
-        ref_no = f"PRI-{p_id:04d}"
+        ref_no = f"MED-{p_id:04d}"
         manual_bill_no = str(r["manual_bill_no"] or "").strip()
         display_ref_no = f"{ref_no} / {manual_bill_no}" if manual_bill_no else ref_no
         date_str = str(r["created_at"] or "N/A")
@@ -5088,7 +5049,7 @@ def add_patient_page(request: Request, saved_id: int = None):
     success_banner = ""
     if saved_id:
         success_banner = f"""
-        <div style="background: #d4edda; color: #155724; padding: 10px 14px; border-radius: 6px; margin-bottom: 12px; border: 1px solid #c3e6cb; font-weight: bold; font-size: 15px; text-align: center;">
+        <div class="ok-banner">
             ✓ Patient Saved Successfully! Reference No: #{saved_id}
             {('<a href="/billing?pid=' + str(saved_id) + '" style="display:inline-block;margin-left:12px;padding:4px 12px;border-radius:5px;background:#155724;color:#fff;text-decoration:none;font-size:13px;">Go to Billing &rarr;</a>') if user_can(request, "cashier_billing") else ""}
         </div>
@@ -5144,49 +5105,100 @@ def add_patient_page(request: Request, saved_id: int = None):
     <head>
         <title>Lab System - New Patient</title>
         <style>
-            body {{ font-family: Arial, sans-serif; background: #f4f7fb; padding: 15px; }}
-            .form-card {{ 
-                background: white; 
-                padding: 20px 25px; 
-                border-radius: 10px; 
-                width: 520px; 
-                min-width: 380px; 
-                min-height: 520px;
-                max-width: 95vw; 
-                margin: auto; 
-                box-shadow: 0 4px 15px rgba(0,0,0,0.1); 
-                resize: both; 
-                overflow: auto; 
-                border: 2px solid #cbd5e1;
-            }}
-            .form-card h2 {{ color: #0f4c81; margin-top: 0; margin-bottom: 12px; font-size: 20px; display: flex; justify-content: space-between; align-items: center; }}
-            .ref-badge {{ background: #e2e8f0; color: #1e293b; padding: 5px 10px; border-radius: 6px; font-size: 15px; font-weight: bold; }}
-            .form-group {{ margin-bottom: 12px; }}
-            .form-group label {{ display: block; margin-bottom: 4px; color: #333; font-weight: bold; font-size: 13px; }}
-            .form-group input, .form-group select {{ width: 100%; padding: 9px; border: 1px solid #cbd5e1; border-radius: 5px; box-sizing: border-box; font-size: 14px; }}
-            .row-group {{ display: flex; gap: 10px; }}
-            .col-title {{ flex: 1; }}
-            .col-name {{ flex: 3; }}
-            .age-row {{ display: flex; gap: 8px; }}
-            .age-row input {{ flex: 1; }}
-            .btn-save {{ background: #27ae60; color: white; border: none; padding: 12px; width: 100%; border-radius: 6px; font-size: 16px; font-weight: bold; cursor: pointer; margin-top: 10px; }}
-            .back-link {{ display: inline-block; margin-bottom: 10px; color: #0f4c81; text-decoration: none; font-weight: bold; font-size: 13px; }}
-            .test-search {{ margin-bottom: 6px; padding: 7px; font-size: 13px; border: 1px solid #cbd5e1; border-radius: 4px; width: 100%; box-sizing: border-box; }}
-            .test-box {{ border: 1px solid #cbd5e1; padding: 10px; max-height: 220px; overflow-y: auto; border-radius: 5px; background: #fafafa; }}
-            .sel-box {{ margin-top: 8px; border: 1px solid #bfdbfe; background: #eff6ff; border-radius: 6px; padding: 8px 10px; }}
-            .sel-head {{ display: flex; justify-content: space-between; font-size: 13px; font-weight: bold; color: #0f4c81; margin-bottom: 4px; }}
-            .sel-item {{ display: flex; align-items: center; gap: 8px; font-size: 13px; padding: 3px 0; border-top: 1px dashed #bfdbfe; }}
-            .sel-item .nm {{ flex: 1; }}
-            .sel-item button {{ border: none; background: #fee2e2; color: #b91c1c; border-radius: 4px; cursor: pointer; font-weight: bold; padding: 0 7px; }}
-            .grp-head {{ font-size: 12px; font-weight: bold; color: #0f4c81; text-transform: uppercase; letter-spacing: .4px; margin: 6px 0; padding-bottom: 3px; border-bottom: 1px solid #e2e8f0; }}
-            .pkg-item {{ background: #fffbeb; border: 1px solid #fde68a; border-radius: 6px; padding: 5px 8px; }}
-            .sel-pkg {{ margin: 4px 0 2px; border: 1px solid #fcd34d; background: #fffbeb; border-radius: 6px; padding: 5px 8px; }}
-            .sel-pkg .ph {{ display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: bold; color: #92400e; }}
-            .sel-pkg .ph .nm {{ flex: 1; }}
-            .sel-pkg .ph button {{ border: none; background: #fee2e2; color: #b91c1c; border-radius: 4px; cursor: pointer; font-weight: bold; padding: 0 7px; }}
-            .sel-pkg .pt {{ font-size: 12.5px; color: #475569; padding: 2px 0 2px 22px; border-top: 1px dashed #fde68a; }}
-            .sel-pkg .pt em {{ color: #94a3b8; font-size: 11px; }}
-            .sel-sub {{ font-size: 11px; font-weight: bold; color: #64748b; text-transform: uppercase; margin: 6px 0 2px; }}
+
+body {{ font-family: 'Inter','Segoe UI',Arial,sans-serif; padding: 6px 0 26px; color: var(--text,#1e293b); }}
+.form-card {{
+    background: var(--card,#fff); color: var(--text,#1e293b);
+    padding: 30px 34px 32px; border-radius: 16px;
+    width: 780px; min-width: 0; min-height: 0; max-width: 100%; margin: 0 auto;
+    box-shadow: var(--shadow,0 8px 28px rgba(15,76,129,.13));
+    border: 1px solid var(--border,#dbe4ef);
+    position: relative; overflow: visible; resize: none;
+}}
+.form-card::before {{
+    content: ""; position: absolute; left: 0; right: 0; top: 0; height: 5px;
+    border-radius: 16px 16px 0 0;
+    background: linear-gradient(90deg, var(--primary,#0f4c81), #22b8cf);
+}}
+.form-card h2 {{
+    color: var(--text,#0f2744); margin: 0 0 20px; padding-bottom: 14px;
+    border-bottom: 1px solid var(--border,#e2e8f0);
+    font-size: 24px; font-weight: 800; letter-spacing: -.2px;
+    display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;
+}}
+.ref-badge {{
+    background: var(--primary-soft,#e8f1fb); color: var(--primary,#0f4c81);
+    border: 1px solid var(--border,#cbd5e1); padding: 6px 15px; border-radius: 999px;
+    font-size: 14px; font-weight: 800; letter-spacing: .2px;
+}}
+.back-link {{ display: inline-block; margin-bottom: 12px; color: var(--primary,#0f4c81); text-decoration: none; font-weight: 700; font-size: 13.5px; }}
+.back-link:hover {{ text-decoration: underline; }}
+.form-group {{ margin-bottom: 18px; }}
+.form-group label {{
+    display: block; margin-bottom: 6px; color: var(--text,#334155);
+    font-weight: 800; font-size: 12.5px; text-transform: uppercase; letter-spacing: .35px;
+}}
+.form-group input, .form-group select {{
+    width: 100%; padding: 11px 13px; border: 1px solid var(--border,#cbd5e1); border-radius: 10px;
+    box-sizing: border-box; font-size: 15px; font-family: inherit;
+    background: var(--card,#fff); color: var(--text,#1e293b); outline: none; transition: border-color .15s, box-shadow .15s;
+}}
+.form-group input::placeholder {{ color: var(--muted,#94a3b8); }}
+.form-group input:focus, .form-group select:focus, .test-search:focus {{
+    border-color: var(--primary,#0f4c81); box-shadow: 0 0 0 3px var(--primary-soft,rgba(15,76,129,.15));
+}}
+.row-group {{ display: flex; gap: 14px; flex-wrap: wrap; }}
+.row-group > div {{ min-width: 180px; }}
+.col-title {{ flex: 1; min-width: 110px !important; }}
+.col-name {{ flex: 3; }}
+.age-row {{ display: flex; gap: 12px; }}
+.age-row input {{ flex: 1; }}
+.btn-save {{
+    background: linear-gradient(135deg,#16a34a,#22c55e); color: #fff; border: 0; padding: 14px; width: 100%;
+    border-radius: 12px; font-size: 17px; font-weight: 800; letter-spacing: .3px; cursor: pointer; margin-top: 8px;
+    box-shadow: 0 6px 16px rgba(22,163,74,.32); font-family: inherit; transition: transform .12s, filter .12s;
+}}
+.btn-save:hover {{ transform: translateY(-1px); filter: brightness(1.06); }}
+.test-search {{
+    margin-bottom: 8px; padding: 10px 13px; font-size: 14px; border: 1px solid var(--border,#cbd5e1);
+    border-radius: 10px; width: 100%; box-sizing: border-box; outline: none; font-family: inherit;
+    background: var(--card,#fff); color: var(--text,#1e293b);
+}}
+.test-box {{
+    border: 1px solid var(--border,#cbd5e1); padding: 10px; max-height: 270px; overflow-y: auto;
+    border-radius: 12px; background: var(--bg,#f8fafc);
+}}
+.test-item {{ padding: 7px 10px !important; border-radius: 8px; margin-bottom: 3px !important; transition: background .12s; }}
+.test-item:hover {{ background: var(--primary-soft,#eaf2fb); }}
+.grp-head {{
+    font-size: 12px; font-weight: 800; color: var(--primary,#0f4c81); text-transform: uppercase;
+    letter-spacing: .5px; margin: 8px 2px 6px; padding-bottom: 4px; border-bottom: 1px solid var(--border,#e2e8f0);
+}}
+.pkg-item {{ background: #fffbeb; border: 1px solid #fde68a; border-radius: 10px; color: #78350f; }}
+[data-theme="dark"] .pkg-item {{ background: rgba(245,158,11,.12); border-color: rgba(245,158,11,.35); color: #fde68a; }}
+.sel-box {{ margin-top: 10px; border: 1px solid var(--border,#bfdbfe); background: var(--primary-soft,#eff6ff); border-radius: 12px; padding: 10px 14px; }}
+.sel-head {{ display: flex; justify-content: space-between; font-size: 13.5px; font-weight: 800; color: var(--primary,#0f4c81); margin-bottom: 6px; }}
+.sel-item {{ display: flex; align-items: center; gap: 8px; font-size: 13.5px; padding: 5px 0; border-top: 1px dashed var(--border,#bfdbfe); }}
+.sel-item .nm {{ flex: 1; }}
+.sel-item button, .sel-pkg .ph button {{ border: 0; background: #fee2e2; color: #b91c1c; border-radius: 6px; cursor: pointer; font-weight: 800; padding: 1px 9px; font-size: 15px; }}
+.sel-item button:hover, .sel-pkg .ph button:hover {{ background: #fecaca; }}
+.sel-pkg {{ margin: 6px 0 3px; border: 1px solid #fcd34d; background: #fffbeb; border-radius: 10px; padding: 7px 11px; color: #78350f; }}
+[data-theme="dark"] .sel-pkg {{ background: rgba(245,158,11,.12); border-color: rgba(245,158,11,.35); color: #fde68a; }}
+.sel-pkg .ph {{ display: flex; align-items: center; gap: 8px; font-size: 13.5px; font-weight: 800; }}
+.sel-pkg .ph .nm {{ flex: 1; }}
+.sel-pkg .pt {{ font-size: 12.5px; color: var(--muted,#475569); padding: 3px 0 3px 22px; border-top: 1px dashed #fde68a; }}
+.sel-pkg .pt em {{ color: var(--muted,#94a3b8); font-size: 11px; }}
+.sel-sub {{ font-size: 11px; font-weight: 800; color: var(--muted,#64748b); text-transform: uppercase; margin: 8px 0 3px; letter-spacing: .4px; }}
+.ok-banner {{
+    background: #dcfce7; color: #166534; padding: 12px 16px; border-radius: 12px; margin-bottom: 18px;
+    border: 1px solid #bbf7d0; font-weight: 700; font-size: 15px; text-align: center;
+}}
+[data-theme="dark"] .ok-banner {{ background: rgba(34,197,94,.16); color: #bbf7d0; border-color: rgba(34,197,94,.4); }}
+@media (max-width: 600px) {{
+    .form-card {{ padding: 22px 16px 24px; }}
+    .row-group > div {{ flex: 1 1 100% !important; }}
+    .age-row {{ flex-wrap: wrap; }}
+}}
         </style>
     </head>
     <body>
@@ -7997,7 +8009,7 @@ def test_entry_page(patient_id: int, test_id: int):
     if bool(p_dict.get("is_cancelled")):
         conn.close()
         manual_bill_no = str(p_dict.get("manual_bill_no") or "").strip()
-        ref_no = f"PRI-{patient_id:04d}"
+        ref_no = f"MED-{patient_id:04d}"
         display_ref_no = f"{ref_no} / {manual_bill_no}" if manual_bill_no else ref_no
         return render_cancelled_bill_page(display_ref_no)
 
@@ -8246,7 +8258,7 @@ def test_entry_page(patient_id: int, test_id: int):
     # Only surfaced for culture/sensitivity tests, identified by test name
     # (this database has no separate test-type flag to key off).
     _t_name_lower = str(t_name or "").lower()
-    is_culture_test = any(k in _t_name_lower for k in ("culture", "sensitivity", "abst", "c/s", "c & s")) or test_has_abst_params(cursor, test_id)
+    is_culture_test = any(k in _t_name_lower for k in ("culture", "sensitivity", "abst", "c/s", "c & s"))
     abst_toggle_html = ""
     if is_culture_test:
         current_hide_abst = 0
@@ -8263,23 +8275,30 @@ def test_entry_page(patient_id: int, test_id: int):
 
         abst_toggle_html = f"""
         <div style="background:#fff7ed; border:1px solid #fed7aa; border-radius:8px; padding:12px 16px; margin-bottom:16px;">
-            <label style="display:flex; align-items:center; gap:10px; cursor:{"not-allowed" if has_results else "pointer"}; font-size:13.5px; font-weight:600; color:#9a3412;">
-                <input type="checkbox" name="hide_abst" value="1"{" checked" if current_hide_abst else ""}{" disabled" if has_results else ""} style="width:17px; height:17px; margin:0;">
+            <label style="display:flex; align-items:center; gap:10px; cursor:pointer; font-size:13.5px; font-weight:600; color:#9a3412;">
+                <input type="checkbox" name="hide_abst" value="1"{" checked" if current_hide_abst else ""} onchange="var b=this.parentElement.querySelector('.abst-saved'); fetch('/set-abst-visibility/{patient_id}/{test_id}',{{method:'POST',headers:{{'Content-Type':'application/x-www-form-urlencoded'}},body:'hide='+(this.checked?1:0)}}).then(function(r){{b.textContent=r.ok?'\u2714 Saved':'Could not save';b.style.display='inline';}}).catch(function(){{b.textContent='Could not save';b.style.display='inline';}});" style="width:17px; height:17px; margin:0;">
                 <span><i class="fa-solid fa-flask-vial"></i> Hide ABST Section (No Growth / Not Applicable)</span>
+                <span class="abst-saved" style="display:none; margin-left:auto; color:#15803d; font-size:12px;"></span>
             </label>
             <div style="font-size:11.5px; color:#b45309; margin-top:6px; padding-left:27px;">
                 When ticked, the antibiotic susceptibility grid is omitted from the printed report, keeping &ldquo;No Growth&rdquo; reports clean.
-                Typing &ldquo;No growth&rdquo; in a result box ticks this automatically.
             </div>
         </div>
-        {ABST_AUTO_TICK_JS}
         """
 
     # Save button OR Locked Warning Message
     if has_results:
-        save_action_html = """
+        save_action_html = f"""
         <div class="locked-banner">
             🔒 This test result is saved & locked. To edit, click the Reset button below.
+        </div>
+        <div style="text-align:center; margin-top:14px;">
+            <a href="/whatsapp-share/{patient_id}/{test_id}" target="_blank" class="no-print" style="display:inline-flex; align-items:center; gap:8px; background:#25D366; color:#fff; padding:11px 24px; border-radius:8px; font-weight:700; font-size:14px; text-decoration:none;">
+                <i class="fa-brands fa-whatsapp" style="font-size:18px;"></i> Send This Report
+            </a>
+            <a href="/whatsapp-share-multi/{patient_id}" target="_blank" class="no-print" style="display:inline-flex; align-items:center; gap:8px; background:#128C7E; color:#fff; padding:11px 24px; border-radius:8px; font-weight:700; font-size:14px; text-decoration:none; margin-left:8px;">
+                <i class="fa-brands fa-whatsapp" style="font-size:18px;"></i> Send All Saved Reports
+            </a>
         </div>
         """
     else:
@@ -8296,21 +8315,6 @@ def test_entry_page(patient_id: int, test_id: int):
         <form action="/reset-test-results/{patient_id}/{test_id}" method="post" onsubmit="return confirm('Are you sure you want to reset/unlock this test to edit?');" style="margin-top: 15px; text-align: center;">
             <button type="submit" class="btn-reset no-print">🔄 Reset & Unlock Results</button>
         </form>
-        """
-
-    whatsapp_btn_html = ""
-    if has_results:
-        whatsapp_btn_html = f"""
-        <div style="text-align: center; margin-top: 15px;">
-            <a href="/whatsapp-share/{patient_id}/{test_id}" target="_blank" class="no-print"
-               style="display:inline-block; background:#25D366; color:#fff; padding:6px 14px; border-radius:8px; font-weight:700; font-size:12px; text-decoration:none;">
-                📲 Share This Report on WhatsApp
-            </a>
-            <a href="/whatsapp-share-multi/{patient_id}" target="_blank" class="no-print"
-               style="display:inline-block; background:#128C7E; color:#fff; padding:6px 14px; border-radius:8px; font-weight:700; font-size:12px; text-decoration:none; margin-left:8px;">
-                📲 Send All Saved Reports
-            </a>
-        </div>
         """
 
     doctor_field_html, center_field_html = build_doctor_center_fields(
@@ -8464,8 +8468,6 @@ def test_entry_page(patient_id: int, test_id: int):
                     {save_action_html}
                 </form>
                 
-                {whatsapp_btn_html}
-
                 {reset_section_html}
                 
                <div style="text-align: center; margin-top: 12px;">
@@ -8674,7 +8676,7 @@ def patient_results(request: Request, patient_id: int, updated: Optional[str] = 
     if bool(p.get("is_cancelled")):
         conn.close()
         manual_bill_no = str(p.get("manual_bill_no") or "").strip()
-        ref_no = f"PRI-{patient_id:04d}"
+        ref_no = f"MED-{patient_id:04d}"
         display_ref_no = f"{ref_no} / {manual_bill_no}" if manual_bill_no else ref_no
         return render_cancelled_bill_page(display_ref_no)
 
@@ -8886,12 +8888,34 @@ def patient_results(request: Request, patient_id: int, updated: Optional[str] = 
                 </form>
                 """ if has_results else ""
 
-                whatsapp_btn_html = f"""
+                # ---- WhatsApp button (only once results are saved) ----
+                wa_btn_html = f"""
                                 <label title="Include in 'Send Selected'" style="display: flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 600; color: #166534; cursor: pointer; margin: 0;"><input type="checkbox" class="wa-pick" value="{t_id}" checked onchange="waCount()" style="width: 14px; height: 14px; margin: 0;"> Select</label>
-                                <a href="/whatsapp-share/{p_id}/{t_id}" target="_blank" title="Send this report to the patient on WhatsApp" style="background: #25D366; color: white; border: none; padding: 6px 14px; border-radius: 6px; font-weight: 600; font-size: 12px; cursor: pointer; text-decoration: none; display: flex; align-items: center; gap: 5px;">
-                                    <i class="fa-brands fa-whatsapp"></i> WhatsApp
-                                </a>
-                """ if has_results else ""
+                                <a href="/whatsapp-share/{p_id}/{t_id}" target="_blank" title="Send this report to the patient on WhatsApp" style="background: #25D366; color: white; border: none; padding: 3px 9px; border-radius: 5px; font-weight: 600; font-size: 11px; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; gap: 4px;">
+                                    <i class="fa-brands fa-whatsapp" style="font-size:13px;"></i> WhatsApp
+                                </a>""" if has_results else ""
+
+                # ---- Culture / ABST: "Hide ABST" toggle on this screen too ----
+                abst_block_html = ""
+                _tn_low = str(t_name or "").lower()
+                if any(k in _tn_low for k in ("culture", "sensitivity", "abst", "c/s", "c & s")):
+                    _cur_hide = 0
+                    try:
+                        cursor.execute("SELECT COALESCE(hide_abst, 0) AS hide_abst FROM patient_assigned_tests WHERE patient_id = ? AND test_id = ?", (patient_id, t_id))
+                        _hr = cursor.fetchone()
+                        if _hr:
+                            _cur_hide = int(_hr["hide_abst"] or 0)
+                    except Exception:
+                        _cur_hide = 0
+                    abst_block_html = f"""
+                        <input type="hidden" name="abst_toggle_present" value="1">
+                        <div style="background:#fff7ed; border:1px solid #fed7aa; border-radius:8px; padding:10px 14px; margin-bottom:10px;">
+                            <label style="display:flex; align-items:center; gap:10px; cursor:pointer; font-size:13px; font-weight:600; color:#9a3412;">
+                                <input type="checkbox" name="hide_abst" value="1"{" checked" if _cur_hide else ""} onchange="var b=this.parentElement.querySelector('.abst-saved'); fetch('/set-abst-visibility/{p_id}/{t_id}',{{method:'POST',headers:{{'Content-Type':'application/x-www-form-urlencoded'}},body:'hide='+(this.checked?1:0)}}).then(function(r){{b.textContent=r.ok?'\u2714 Saved':'Could not save';b.style.display='inline';}}).catch(function(){{b.textContent='Could not save';b.style.display='inline';}});" style="width:16px; height:16px; margin:0;">
+                                <span><i class="fa-solid fa-flask-vial"></i> Hide ABST Section (No Growth / Not Applicable)</span>
+                                <span class="abst-saved" style="display:none; margin-left:auto; color:#15803d; font-size:12px;"></span>
+                            </label>
+                        </div>"""
 
                 categories_html += f"""
                 <div style="background: #ffffff; border: 1px solid #cbd5e1; border-radius: 8px; padding: 12px 14px; margin-bottom: 10px; box-shadow: 0 2px 5px rgba(0,0,0,0.03);">
@@ -8913,10 +8937,10 @@ def patient_results(request: Request, patient_id: int, updated: Optional[str] = 
                                 
                                 <a href="/print-report/{p_id}/{t_id}" target="_blank" style="background: #0284c7; color: white; border: none; padding: 6px 14px; border-radius: 6px; font-weight: 600; font-size: 12px; cursor: pointer; text-decoration: none; display: flex; align-items: center; gap: 5px;">
                                     <i class="fa-solid fa-print"></i> Print
-                                </a>
-                                {whatsapp_btn_html}
+                                </a>{wa_btn_html}
                             </div>
                         </div>
+                {abst_block_html}
                 """
                 
                 if params:
@@ -8960,7 +8984,7 @@ def patient_results(request: Request, patient_id: int, updated: Optional[str] = 
                 # Only rendered for culture-type tests. The hidden companion
                 # field lets the save handler distinguish "unticked" from
                 # "not on screen", since unchecked boxes submit nothing.
-                if test_is_culture(t_name) or test_has_abst_params(cursor, t_id):
+                if test_is_culture(t_name):
                     try:
                         cursor.execute("SELECT COALESCE(hide_abst, 0) AS h FROM patient_assigned_tests WHERE id = ?", (assigned_id,))
                         _h_row = cursor.fetchone()
@@ -8975,7 +8999,6 @@ def patient_results(request: Request, patient_id: int, updated: Optional[str] = 
                             Hide ABST Section (No Growth)
                         </label>
                     </div>
-                    {ABST_AUTO_TICK_JS}
                     """
 
                 # --- TEST COMMENT / REMARK BOX WITH FORMATTING TOOLBAR ---
@@ -9380,7 +9403,7 @@ def cancel_invoice(invoice_id: int, request: Request):
     conn.commit()
     conn.close()
 
-    ref_no = f"PRI-{invoice_id:04d}"
+    ref_no = f"MED-{invoice_id:04d}"
     manual_bill_no = str(row["manual_bill_no"] or "").strip()
     display_ref_no = f"{ref_no} / {manual_bill_no}" if manual_bill_no else ref_no
     success_msg = f"Bill {display_ref_no} cancelled successfully."
@@ -9411,8 +9434,8 @@ def cancel_invoice(invoice_id: int, request: Request):
 # =============================================================
 _BILLING_READY = False
 _BILLING_METHODS = ("Cash", "Card", "Bank Transfer")
-_BILLING_LAB_NAME = "PRIME"
-_BILLING_PREFIX = "PRI"   # bill number prefix, e.g. MED-0012 (lab 2 uses PRI)
+_BILLING_LAB_NAME = "MEDISTAR"
+_BILLING_PREFIX = "MED"   # bill number prefix, e.g. MED-0012 (lab 2 uses PRI)
 _BILLING_LAB_SUB = "MEDICAL LABORATORY"
 
 
@@ -11049,7 +11072,7 @@ async def save_test_results(request: Request):
         p_row = cursor.fetchone()
         if p_row and bool(p_row["is_cancelled"]):
             conn.close()
-            return render_cancelled_bill_page(f"PRI-{patient_id:04d}")
+            return render_cancelled_bill_page(f"MED-{patient_id:04d}")
 
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS patient_parameter_results (
@@ -11133,6 +11156,14 @@ async def save_test_results(request: Request):
                 except Exception:
                     pass
 
+        # Persist the "Hide ABST" toggle (only sent by culture/sensitivity test forms).
+        if form_data.get("abst_toggle_present"):
+            try:
+                cursor.execute("UPDATE patient_assigned_tests SET hide_abst = ? WHERE patient_id = ? AND test_id = ?",
+                               (1 if form_data.get("hide_abst") else 0, patient_id, int(form_data.get("test_id"))))
+            except Exception:
+                pass
+
         # Calculate all derived parameters after the manual inputs are saved.
         # If this request contains several tests, calculate each affected test.
         affected_test_ids = set()
@@ -11159,6 +11190,221 @@ async def save_test_results(request: Request):
     except Exception as e:
         return HTMLResponse(content=f"<h3>Error saving: {str(e)}</h3>", status_code=500)
     
+# -------------------------------------------------------------
+# ABST visibility (instant toggle) + one-click WhatsApp report share
+# Additive routes only - no existing function is changed by these.
+# -------------------------------------------------------------
+@app.post("/set-abst-visibility/{patient_id}/{test_id}")
+async def set_abst_visibility(patient_id: int, test_id: int, request: Request):
+    """Saves the 'Hide ABST' flag immediately (works even when the test is locked)."""
+    if not user_can(request, "can_edit_results"):
+        return HTMLResponse("forbidden", status_code=403)
+    form_data = await request.form()
+    flag = 1 if str(form_data.get("hide", "0")) == "1" else 0
+    conn = get_db_connection()
+    try:
+        cursor = conn.cursor()
+        try:
+            cursor.execute("ALTER TABLE patient_assigned_tests ADD COLUMN hide_abst INTEGER DEFAULT 0")
+            conn.commit()
+        except Exception:
+            pass
+        cursor.execute("UPDATE patient_assigned_tests SET hide_abst = ? WHERE patient_id = ? AND test_id = ?",
+                       (flag, patient_id, test_id))
+        conn.commit()
+    finally:
+        conn.close()
+    return HTMLResponse("ok")
+
+
+@app.post("/set-critical/{patient_id}/{test_id}")
+async def set_critical(patient_id: int, test_id: int, request: Request):
+    """Saves the critical-result flag + short wording instantly (works even when locked)."""
+    if not user_can(request, "can_edit_results"):
+        return HTMLResponse("forbidden", status_code=403)
+    form_data = await request.form()
+    flag = 1 if str(form_data.get("flag", "0")) == "1" else 0
+    note = re.sub(r"\s+", " ", str(form_data.get("note", "") or "")).strip()[:120]
+    show_doc = 0 if str(form_data.get("doc", "1")) == "0" else 1
+    conn = get_db_connection()
+    try:
+        cursor = conn.cursor()
+        for col, ddl in (("is_critical", "INTEGER DEFAULT 0"), ("critical_note", "TEXT"), ("critical_show_doctor", "INTEGER DEFAULT 1")):
+            try:
+                cursor.execute(f"ALTER TABLE patient_assigned_tests ADD COLUMN {col} {ddl}")
+                conn.commit()
+            except Exception:
+                pass
+        cursor.execute("UPDATE patient_assigned_tests SET is_critical = ?, critical_note = ?, critical_show_doctor = ? WHERE patient_id = ? AND test_id = ?",
+                       (flag, note, show_doc, patient_id, test_id))
+        conn.commit()
+    finally:
+        conn.close()
+    return HTMLResponse("ok")
+
+
+def _wa_phone_digits(raw_phone: str) -> str:
+    """Sri Lankan style number -> international digits for wa.me ('' if unusable)."""
+    digits = re.sub(r"\D", "", str(raw_phone or ""))
+    if digits.startswith("00"):
+        digits = digits[2:]
+    if digits.startswith("94") and len(digits) == 11:
+        return digits
+    if digits.startswith("0") and len(digits) == 10:
+        return "94" + digits[1:]
+    if len(digits) == 9:
+        return "94" + digits
+    return digits if len(digits) >= 10 else ""
+
+
+def _wa_greeting(title: str, name: str) -> str:
+    """Polite Sri Lankan-style salutation: 'Dear Mr. Silva,' / 'Dear Sir/Madam,'."""
+    title = str(title or "").strip()
+    name = str(name or "").strip()
+    who = f"{title} {name}".strip()
+    return f"Dear {who}," if who else "Dear Sir/Madam,"
+
+
+@app.get("/whatsapp-share/{patient_id}/{test_id}")
+def whatsapp_share_report(patient_id: int, test_id: int, request: Request):
+    """Opens WhatsApp with a ready message + secure link to this report.
+    The link is the public report page, which always shows the lab letterhead."""
+    token = _get_or_create_report_qr_token(patient_id, test_id)
+    if not token:
+        return HTMLResponse("<h3 style='font-family:Arial'>Could not create the report link. Make sure this test is assigned to the patient.</h3>", status_code=404)
+
+    conn = get_db_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM patients WHERE id = ?", (patient_id,))
+        row = cursor.fetchone()
+    finally:
+        conn.close()
+    if not row:
+        return HTMLResponse("<h3 style='font-family:Arial'>Patient not found.</h3>", status_code=404)
+    p = dict(row)
+    p_name = str(p.get("name") or p.get("patient_name") or p.get("full_name") or "").strip()
+    p_title = str(p.get("title") or p.get("salutation") or "").strip()
+    p_phone = p.get("phone") or p.get("telephone") or p.get("mobile") or ""
+
+    proto = request.headers.get("x-forwarded-proto") or request.url.scheme
+    host = request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.netloc
+    report_url = f"{proto}://{host}/public-report/{token}"
+
+    greet = _wa_greeting(p_title, p_name)
+    message = (
+        f"{greet}\n\n"
+        f"Your test report from Medistar Medical Laboratory is now ready.\n"
+        f"You can view and download your report using this secure link:\n"
+        f"\U0001F517 {report_url}\n\n"
+        f"Thank you for choosing Medistar Medical Laboratory.\n"
+        f"Best regards,\nMedistar Medical Laboratory"
+    )
+    number = _wa_phone_digits(p_phone)
+    if number:
+        wa_url = f"https://wa.me/{number}?text={quote(message)}"
+    else:
+        wa_url = f"https://api.whatsapp.com/send?text={quote(message)}"
+    return RedirectResponse(url=wa_url, status_code=303)
+
+
+@app.get("/whatsapp-share-multi/{patient_id}")
+def whatsapp_share_multi(patient_id: int, request: Request, tests: str = ""):
+    """One WhatsApp message containing a secure (letterhead) link for every selected
+    report of the patient. ?tests=1,2,3 = chosen tests; no value = all saved tests."""
+    wanted = []
+    for part in str(tests or "").split(","):
+        part = part.strip()
+        if part.isdigit():
+            wanted.append(int(part))
+
+    conn = get_db_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM patients WHERE id = ?", (patient_id,))
+        prow = cursor.fetchone()
+        if not prow:
+            return HTMLResponse("<h3 style='font-family:Arial'>Patient not found.</h3>", status_code=404)
+        try:
+            cursor.execute("""
+                SELECT pat.test_id, pat.result,
+                       COALESCE(t.test_name, tt.test_name, 'Test') AS test_name
+                FROM patient_assigned_tests pat
+                LEFT JOIN tests t ON pat.test_id = t.id
+                LEFT JOIN test_types tt ON pat.test_id = tt.id
+                WHERE pat.patient_id = ?
+                ORDER BY pat.id
+            """, (patient_id,))
+            assigned = cursor.fetchall()
+        except Exception:
+            cursor.execute("""
+                SELECT pat.test_id, pat.result, COALESCE(t.test_name, 'Test') AS test_name
+                FROM patient_assigned_tests pat
+                LEFT JOIN tests t ON pat.test_id = t.id
+                WHERE pat.patient_id = ?
+                ORDER BY pat.id
+            """, (patient_id,))
+            assigned = cursor.fetchall()
+
+        chosen = []
+        seen = set()
+        for r in assigned:
+            tid = r["test_id"]
+            if tid in seen:
+                continue
+            if wanted:
+                if tid not in wanted:
+                    continue
+            else:
+                # no explicit list -> only tests that already have saved results
+                saved = bool(r["result"] and str(r["result"]).strip())
+                if not saved:
+                    try:
+                        cursor.execute("SELECT COUNT(*) FROM patient_parameter_results WHERE patient_id = ? AND test_id = ?", (patient_id, tid))
+                        saved = cursor.fetchone()[0] > 0
+                    except Exception:
+                        saved = False
+                if not saved:
+                    continue
+            seen.add(tid)
+            chosen.append((tid, str(r["test_name"] or "Test").strip()))
+    finally:
+        conn.close()
+
+    if not chosen:
+        return HTMLResponse("<h3 style='font-family:Arial'>No saved reports found to send for this patient.</h3>", status_code=404)
+
+    p = dict(prow)
+    p_name = str(p.get("name") or p.get("patient_name") or p.get("full_name") or "").strip()
+    p_title = str(p.get("title") or p.get("salutation") or "").strip()
+    p_phone = p.get("phone") or p.get("telephone") or p.get("mobile") or ""
+
+    proto = request.headers.get("x-forwarded-proto") or request.url.scheme
+    host = request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.netloc
+
+    bundle = _get_or_create_bundle_token(patient_id)
+    if not bundle:
+        return HTMLResponse("<h3 style='font-family:Arial'>Could not create the report link.</h3>", status_code=404)
+    all_url = f"{proto}://{host}/public-report/all/{bundle}"
+
+    greet = _wa_greeting(p_title, p_name)
+    plural = len(chosen) > 1
+    message = (
+        f"{greet}\n\n"
+        f"Your test {'reports' if plural else 'report'} from Medistar Medical Laboratory {'are' if plural else 'is'} now ready.\n"
+        f"You can view and download {'all your reports' if plural else 'your report'} using this single secure link:\n"
+        f"\U0001F517 {all_url}\n\n"
+        f"Thank you for choosing Medistar Medical Laboratory.\n"
+        f"Best regards,\nMedistar Medical Laboratory"
+    )
+    number = _wa_phone_digits(p_phone)
+    if number:
+        wa_url = f"https://wa.me/{number}?text={quote(message)}"
+    else:
+        wa_url = f"https://api.whatsapp.com/send?text={quote(message)}"
+    return RedirectResponse(url=wa_url, status_code=303)
+
+
 # -------------------------------------------------------------
 # PRINT REPORT ROUTE (Redirects to Report View)
 # -------------------------------------------------------------
@@ -11338,7 +11584,7 @@ def _report_pdf_response(patient_id: int, test_id: int, request: Request,
     except Exception as exc:
         return HTMLResponse(content=f"<h3>Unable to generate PDF: {html.escape(str(exc))}</h3>", status_code=500)
 
-    safe_name = re.sub(r"[^A-Za-z0-9_-]+", "_", f"PRIME_{patient_id}_{test_id}").strip("_") or "PRIME_REPORT"
+    safe_name = re.sub(r"[^A-Za-z0-9_-]+", "_", f"MEDISTAR_{patient_id}_{test_id}").strip("_") or "MEDISTAR_REPORT"
     headers = {"Content-Disposition": f'attachment; filename="{safe_name}.pdf"'}
     headers.update(extra_headers)
     return Response(content=pdf_bytes, media_type="application/pdf", headers=headers)
@@ -11418,18 +11664,12 @@ def _build_public_report_html(patient_id: int, test_id: int, request: Request):
     Only used by the two /public-report/{token} routes."""
     built = _build_report_html(patient_id, test_id, request, letterhead=1, public=True)
     if isinstance(built, str):
-        ref_no = f"PRI-{patient_id:04d}"
+        ref_no = f"MED-{patient_id:04d}"
         remote = f"https://barcode.tec-it.com/barcode.ashx?data={ref_no}&code=Code128&dpi=96&hidehrt=true"
         local = _code128b_data_uri(ref_no)
         if local and remote in built:
             built = built.replace(remote, local, 1)
     return built
-
-
-def _wa_greeting(title: str, name: str) -> str:
-    """Polite Sri Lankan-style salutation: 'Dear Mr. Silva,' / 'Dear Sir/Madam,'."""
-    who = f"{str(title or '').strip()} {str(name or '').strip()}".strip()
-    return f"Dear {who}," if who else "Dear Sir/Madam,"
 
 
 _BUNDLE_TABLE_READY = False
@@ -11519,34 +11759,45 @@ def public_report_bundle(bundle_token: str, request: Request):
         prow = cursor.fetchone()
         if not prow:
             return invalid()
-        pd = dict(zip([d[0] for d in cursor.description], prow))
+        pd = dict(prow)
         if str(pd.get("is_cancelled") or "0").strip().lower() in ("1", "true", "yes"):
             return invalid()
         p_name = str(pd.get("name") or pd.get("patient_name") or pd.get("full_name") or "").strip()
         p_title = str(pd.get("title") or pd.get("salutation") or "").strip()
-        cursor.execute("""
-            SELECT pat.test_id, pat.result, COALESCE(t.test_name, 'Test') AS test_name
-            FROM patient_assigned_tests pat
-            LEFT JOIN tests t ON pat.test_id = t.id
-            WHERE pat.patient_id = ? ORDER BY pat.id
-        """, (patient_id,))
-        assigned = cursor.fetchall()
+        try:
+            cursor.execute("""
+                SELECT pat.test_id, pat.result,
+                       COALESCE(t.test_name, tt.test_name, 'Test') AS test_name
+                FROM patient_assigned_tests pat
+                LEFT JOIN tests t ON pat.test_id = t.id
+                LEFT JOIN test_types tt ON pat.test_id = tt.id
+                WHERE pat.patient_id = ? ORDER BY pat.id
+            """, (patient_id,))
+            assigned = cursor.fetchall()
+        except Exception:
+            cursor.execute("""
+                SELECT pat.test_id, pat.result, COALESCE(t.test_name, 'Test') AS test_name
+                FROM patient_assigned_tests pat
+                LEFT JOIN tests t ON pat.test_id = t.id
+                WHERE pat.patient_id = ? ORDER BY pat.id
+            """, (patient_id,))
+            assigned = cursor.fetchall()
         chosen, seen = [], set()
         for r in assigned:
-            tid = r[0]
+            tid = r["test_id"]
             if tid in seen:
                 continue
-            saved = bool(r[1] and str(r[1]).strip())
+            saved = bool(r["result"] and str(r["result"]).strip())
             if not saved:
                 try:
-                    cursor.execute("SELECT 1 FROM patient_parameter_results WHERE patient_id = ? AND test_id = ? AND TRIM(COALESCE(result_value, '')) <> '' LIMIT 1", (patient_id, tid))
-                    saved = cursor.fetchone() is not None
+                    cursor.execute("SELECT COUNT(*) FROM patient_parameter_results WHERE patient_id = ? AND test_id = ?", (patient_id, tid))
+                    saved = cursor.fetchone()[0] > 0
                 except Exception:
                     saved = False
             if not saved:
                 continue
             seen.add(tid)
-            chosen.append((tid, str(r[2] or "Test").strip()))
+            chosen.append((tid, str(r["test_name"] or "Test").strip()))
     finally:
         conn.close()
 
@@ -11570,7 +11821,7 @@ def public_report_bundle(bundle_token: str, request: Request):
     page = f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Your Reports - Prime Medical Laboratory</title>
+<title>Your Reports - Medistar Medical Laboratory</title>
 <style>
 body{{font-family:Arial,sans-serif;background:#e9eef7;color:#1b2559;margin:0;padding:14px 8px 30px;}}
 .wrap{{max-width:794px;margin:0 auto;}}
@@ -11585,7 +11836,7 @@ body{{font-family:Arial,sans-serif;background:#e9eef7;color:#1b2559;margin:0;pad
 .rep-dl a{{display:inline-block;background:#0f4c81;color:#fff;padding:11px 22px;border-radius:8px;text-decoration:none;font-weight:bold;font-size:14px;}}
 </style></head>
 <body><div class="wrap">
-<div class="top"><h2>PRIME MEDICAL LABORATORY</h2>
+<div class="top"><h2>MEDISTAR MEDICAL LABORATORY</h2>
 <p>{('Reports for ' + who + ' &mdash; ') if who else ''}{len(cards)} report{'s' if len(cards) != 1 else ''}</p></div>
 {''.join(cards)}
 </div>
@@ -11655,13 +11906,15 @@ def public_report_view(token: str, request: Request, embed: int = 0):
     """
 
     if embed:
+        # Shown inside the "all reports" page: no bottom bar, no extra padding.
         public_bar = ""
         head_css = head_css.replace(
             "body{padding-bottom:76px !important;}",
             "body{padding:0 !important;margin:0 !important;background:#fff !important;}"
             ".report-page{box-shadow:none !important;margin:0 !important;}",
         )
-    else:
+    if not embed:
+        # A4-width report: let phones scale the whole page to fit the screen.
         head_css = '<meta name="viewport" content="width=840">' + head_css
     if "</head>" in built:
         built = built.replace("</head>", head_css + "</head>", 1)
@@ -11698,147 +11951,6 @@ def public_report_download(token: str, request: Request):
 # Uses the new, additive-only `share_links` table (see init_db). Does not
 # alter report_view/report_download or any existing table - it only maps
 # a random, unguessable token to an existing (patient_id, test_id) pair.
-
-@app.get("/whatsapp-share/{patient_id}/{test_id}")
-def whatsapp_share_report(patient_id: int, test_id: int, request: Request):
-    """One-click WhatsApp share from the result-entry pages. Re-uses the
-    report's secure public link (/public-report/<token>), which always shows
-    the official letterhead, and opens WhatsApp with the message pre-filled
-    (addressed to the patient's phone number when one is on file)."""
-    if not (user_can(request, "can_edit_results") or user_can(request, "can_view_reports")
-            or user_can(request, "reports") or user_can(request, "share_reports")):
-        return render_locked_page("Share Reports")
-
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    try:
-        cursor.execute("SELECT * FROM patients WHERE id = ?", (patient_id,))
-        p_row = cursor.fetchone()
-        if not p_row:
-            return HTMLResponse("<h3>Patient not found!</h3>", status_code=404)
-        p_cols = [desc[0] for desc in cursor.description]
-        patient = dict(zip(p_cols, p_row))
-        if bool(patient.get("is_cancelled")):
-            return render_cancelled_bill_page(f"PRI-{patient_id:04d}")
-
-        cursor.execute("SELECT result FROM patient_assigned_tests WHERE patient_id = ? AND test_id = ? LIMIT 1",
-                       (patient_id, test_id))
-        a_row = cursor.fetchone()
-        has_main = bool(a_row and a_row[0] and str(a_row[0]).strip())
-        cursor.execute(
-            "SELECT 1 FROM patient_parameter_results WHERE patient_id = ? AND test_id = ? "
-            "AND TRIM(COALESCE(result_value, '')) <> '' LIMIT 1", (patient_id, test_id))
-        has_param = cursor.fetchone() is not None
-    finally:
-        conn.close()
-
-    if not (has_main or has_param):
-        return HTMLResponse(
-            "<h3 style='font-family:Arial;text-align:center;margin-top:60px;'>Please save the results first, then share the report.</h3>",
-            status_code=400)
-
-    token = _get_or_create_report_qr_token(patient_id, test_id)
-    if not token:
-        return HTMLResponse("<h3>Could not create the report link.</h3>", status_code=500)
-
-    report_url = f"{_public_base_url(request)}/public-report/{token}"
-    greet = _wa_greeting(patient.get("title"), patient.get("name"))
-    message = (
-        f"{greet}\n\n"
-        f"Your test report from Prime Medical Laboratory is now ready.\n"
-        f"You can view and download your report using this secure link:\n"
-        f"🔗 {report_url}\n\n"
-        f"Thank you for choosing Prime Medical Laboratory.\n"
-        f"Best regards,\nPrime Medical Laboratory"
-    )
-    phone = normalize_wa_phone(patient.get("phone") or patient.get("telephone") or patient.get("mobile"))
-    wa_url = "https://api.whatsapp.com/send?" + (f"phone={phone}&" if phone else "") + f"text={quote(message)}"
-    return RedirectResponse(url=wa_url, status_code=303)
-
-
-@app.get("/whatsapp-share-multi/{patient_id}")
-def whatsapp_share_multi(patient_id: int, request: Request, tests: str = ""):
-    """One WhatsApp message with a secure (letterhead) link for every selected report
-    of the patient. ?tests=1,2,3 = chosen tests; no value = all tests with saved results."""
-    if not (user_can(request, "can_edit_results") or user_can(request, "can_view_reports")
-            or user_can(request, "reports") or user_can(request, "share_reports")):
-        return render_locked_page("Share Reports")
-
-    wanted = []
-    for part in str(tests or "").split(","):
-        part = part.strip()
-        if part.isdigit():
-            wanted.append(int(part))
-
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    chosen = []
-    try:
-        cursor.execute("SELECT * FROM patients WHERE id = ?", (patient_id,))
-        p_row = cursor.fetchone()
-        if not p_row:
-            return HTMLResponse("<h3>Patient not found!</h3>", status_code=404)
-        p_cols = [desc[0] for desc in cursor.description]
-        patient = dict(zip(p_cols, p_row))
-        if bool(patient.get("is_cancelled")):
-            return render_cancelled_bill_page(f"PRI-{patient_id:04d}")
-
-        cursor.execute("""
-            SELECT pat.test_id, pat.result, COALESCE(t.test_name, 'Test') AS test_name
-            FROM patient_assigned_tests pat
-            LEFT JOIN tests t ON pat.test_id = t.id
-            WHERE pat.patient_id = ?
-            ORDER BY pat.id
-        """, (patient_id,))
-        assigned = cursor.fetchall()
-
-        seen = set()
-        for r in assigned:
-            tid, main_res, tname = r[0], r[1], r[2]
-            if tid in seen:
-                continue
-            if wanted:
-                if tid not in wanted:
-                    continue
-            else:
-                saved = bool(main_res and str(main_res).strip())
-                if not saved:
-                    cursor.execute(
-                        "SELECT 1 FROM patient_parameter_results WHERE patient_id = ? AND test_id = ? "
-                        "AND TRIM(COALESCE(result_value, '')) <> '' LIMIT 1", (patient_id, tid))
-                    saved = cursor.fetchone() is not None
-                if not saved:
-                    continue
-            seen.add(tid)
-            chosen.append((tid, str(tname or "Test").strip()))
-    finally:
-        conn.close()
-
-    if not chosen:
-        return HTMLResponse(
-            "<h3 style='font-family:Arial;text-align:center;margin-top:60px;'>No saved reports found. Please save the results first, then share.</h3>",
-            status_code=400)
-
-    base = _public_base_url(request)
-    bundle = _get_or_create_bundle_token(patient_id)
-    if not bundle:
-        return HTMLResponse("<h3>Could not create the report link.</h3>", status_code=500)
-    all_url = f"{base}/public-report/all/{bundle}"
-
-    greet = _wa_greeting(patient.get("title"), patient.get("name"))
-    plural = len(chosen) > 1
-    message = (
-        f"{greet}\n\n"
-        f"Your test {'reports' if plural else 'report'} from Prime Medical Laboratory {'are' if plural else 'is'} now ready.\n"
-        f"You can view and download {'all your reports' if plural else 'your report'} using this single secure link:\n"
-        f"\U0001F517 {all_url}\n\n"
-        f"Thank you for choosing Prime Medical Laboratory.\n"
-        f"Best regards,\nPrime Medical Laboratory"
-    )
-    phone = normalize_wa_phone(patient.get("phone") or patient.get("telephone") or patient.get("mobile"))
-    wa_url = "https://api.whatsapp.com/send?" + (f"phone={phone}&" if phone else "") + f"text={quote(message)}"
-    return RedirectResponse(url=wa_url, status_code=303)
-
 
 @app.get("/share-reports", response_class=HTMLResponse)
 def share_reports_page(request: Request, q: str = ""):
@@ -11902,7 +12014,7 @@ def share_reports_page(request: Request, q: str = ""):
         share_url = f"{base_url}/shared-report/{token}"
         wa_message = (
             f"Hello {p_name},\n"
-            f"Your test report from Prime Medical Laboratory is now ready.\n"
+            f"Your test report from Medistar Medical Laboratory is now ready.\n"
             f"You can view and download your report in PDF or Image format using this secure link:\n"
             f"🔗 {share_url}\n\n"
             f"Thank you!"
@@ -12039,8 +12151,8 @@ def shared_report_view(token: str, request: Request):
         return HTMLResponse("<h2 style='font-family:Arial; text-align:center; margin-top:80px; color:#e74c3c;'>This report link is invalid or has expired.</h2>", status_code=404)
 
     patient_id, test_id = row[0], row[1]
-    lab_no = f"PRI-{patient_id:04d}"
-    inner_report = _build_report_html(patient_id, test_id, request, letterhead=1, public=True)
+    lab_no = f"MED-{patient_id:04d}"
+    inner_report = _build_report_html(patient_id, test_id, request, public=True)
     if isinstance(inner_report, HTMLResponse):
         inner_html = inner_report.body.decode("utf-8")
     elif isinstance(inner_report, str):
@@ -12137,7 +12249,6 @@ def shared_report_download(token: str, request: Request):
     return _report_pdf_response(
         patient_id, test_id, request, public=True,
         fallback_url=f"/shared-report/{token}",
-        public_report_layout=True,
     )
 
 
@@ -12474,15 +12585,7 @@ _NOTE_JS_URL_RE = re.compile(
 # cellpadding presentation attributes that render as thick/beveled lines on
 # the report. Strip them - the report CSS controls all table borders.
 _NOTE_TABLE_PRESENT_ATTR_RE = re.compile(
-    r"""\s(?:border|cellspacing|cellpadding|width|height|bgcolor|rules|frame|bordercolor|align|valign)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)""", re.I
-)
-
-# Word/Excel paste often puts border declarations inside inline style="..."
-# attributes (e.g. style="border:2px solid ...; border-width:..."). Those are
-# NOT covered by the attribute-name strip above, so they render as thick
-# lines. Remove any style attribute containing a border declaration.
-_NOTE_STYLE_BORDER_RE = re.compile(
-    r"""\sstyle\s*=\s*(?:"[^"]*\\bborder[^"]*"|'[^']*\\bborder[^']*'|[^\s>]*\\bborder[^\s>]*)""", re.I
+    r"""\s(?:border|cellspacing|cellpadding)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)""", re.I
 )
 _NOTE_VOID_TAGS = {"br", "hr", "img", "col", "input", "meta", "link", "wbr", "area", "base", "source", "track"}
 
@@ -12547,7 +12650,6 @@ def prepare_category_note_html(raw_note) -> str:
             cleaned = _NOTE_EVENT_ATTR_RE.sub("", cleaned)
             cleaned = _NOTE_JS_URL_RE.sub(r'\1="#"', cleaned)
             cleaned = _NOTE_TABLE_PRESENT_ATTR_RE.sub("", cleaned)
-            cleaned = _NOTE_STYLE_BORDER_RE.sub("", cleaned)
             if cleaned == text:
                 break
             text = cleaned
@@ -12556,32 +12658,6 @@ def prepare_category_note_html(raw_note) -> str:
         return balancer.close_all()
     except Exception:
         return html.escape(text)
-
-
-@app.post("/set-critical/{patient_id}/{test_id}")
-async def set_critical(patient_id: int, test_id: int, request: Request):
-    """Saves the critical-result flag + short wording instantly (works even when locked)."""
-    if not user_can(request, "can_edit_results"):
-        return HTMLResponse("forbidden", status_code=403)
-    form_data = await request.form()
-    flag = 1 if str(form_data.get("flag", "0")) == "1" else 0
-    note = re.sub(r"\s+", " ", str(form_data.get("note", "") or "")).strip()[:120]
-    show_doc = 0 if str(form_data.get("doc", "1")) == "0" else 1
-    conn = get_db_connection()
-    try:
-        cursor = conn.cursor()
-        for col, ddl in (("is_critical", "INTEGER DEFAULT 0"), ("critical_note", "TEXT"), ("critical_show_doctor", "INTEGER DEFAULT 1")):
-            try:
-                cursor.execute(f"ALTER TABLE patient_assigned_tests ADD COLUMN {col} {ddl}")
-                conn.commit()
-            except Exception:
-                pass
-        cursor.execute("UPDATE patient_assigned_tests SET is_critical = ?, critical_note = ?, critical_show_doctor = ? WHERE patient_id = ? AND test_id = ?",
-                       (flag, note, show_doc, patient_id, test_id))
-        conn.commit()
-    finally:
-        conn.close()
-    return HTMLResponse("ok")
 
 
 @app.get("/report-view/{patient_id}/{test_id}", response_class=HTMLResponse)
@@ -12705,7 +12781,7 @@ def _report_html_impl(patient_id: int, test_id: int, request: Request,
         or "Main Branch"
     )
 
-    ref_no = f"PRI-{patient.get('id', 0):04d}"
+    ref_no = f"MED-{patient.get('id', 0):04d}"
     manual_bill_no = str(patient.get("manual_bill_no") or "").strip()
     # Keep the existing reference number unchanged when no manual bill was
     # entered; otherwise append it exactly once using the requested slash.
@@ -12950,39 +13026,6 @@ def _report_html_impl(patient_id: int, test_id: int, request: Request,
     except Exception:
         critical_html = ""
     in_abst_section = False
-
-    # Auto-hide: a culture test whose ABST block was never filled in (nothing
-    # entered under the ABST heading) prints without the empty ABST table,
-    # even if the operator forgot to tick "Hide ABST".
-    if params and not hide_abst_flag and test_is_culture(test_name):
-        try:
-            _seen_heading = False
-            _abst_param_ids = []
-            for _pp in params:
-                _pd = dict(_pp)
-                _pn = str(_pd.get(name_col) or "").strip()
-                if not _seen_heading:
-                    if is_abst_section_marker(_pn):
-                        _seen_heading = True
-                    continue
-                if _pn in ("", ".", "-", "_") or is_abst_section_marker(_pn):
-                    continue
-                _abst_param_ids.append(_pd.get("id"))
-            if _seen_heading and _abst_param_ids:
-                _abst_filled = False
-                for _pid in _abst_param_ids:
-                    cursor.execute(
-                        "SELECT result_value FROM patient_parameter_results WHERE patient_id=? AND test_id=? AND parameter_id=? LIMIT 1",
-                        (patient_id, test_id, _pid),
-                    )
-                    _rv = cursor.fetchone()
-                    if _rv and _rv[0] is not None and str(_rv[0]).strip() not in ("", "-", "--", "."):
-                        _abst_filled = True
-                        break
-                if not _abst_filled:
-                    hide_abst_flag = True
-        except Exception:
-            pass
 
     if params:
         for p in params:
@@ -13278,7 +13321,7 @@ def _report_html_impl(patient_id: int, test_id: int, request: Request,
     <!DOCTYPE html>
     <html>
     <head>
-        <title>PRIME MEDICAL LABORATORY - Lab Report - {patient_name}</title>
+        <title>MEDISTAR MEDICAL LABORATORY - Lab Report - {patient_name}</title>
         <style>
             /* Print Layout Settings, admin-configurable at /print-settings.
                Every dynamic value in this stylesheet reads from these
@@ -13714,9 +13757,9 @@ def _report_html_impl(patient_id: int, test_id: int, request: Request,
                     </div>
                     <div class="sig-wrapper-new">
                         <img src="{signature_img_url}" alt="MLT Signature" class="sig-img-new" style="{sig_img_inline_style}" onerror="this.style.display='none';">
-                        <b class="mlt-name">W.C.M.A.Fernando</b>
+                        <b class="mlt-name">S.P.Jananga</b>
                         <span class="mlt-details" style="color: #222;">Medical Laboratory Technologist (MLT)</span>
-                        <span class="mlt-details" style="color: #444;">SLMC No 2866</span>
+                        <span class="mlt-details" style="color: #444;">SLMC No 2867</span>
                         {"<div class=\"printed-on-line\">Printed on: " + printed_on + "</div>" if print_settings.get("show_printed_on", 1) else ""}
                     </div>
                 </div>
@@ -13955,7 +13998,7 @@ def sales_analytics_page(
     # Shared helper for the detailed doctor-wise / center-wise views: renders one
     # bill row using the exact same 7-column structure as the main sales table.
     def _detail_bill_row_html(r):
-        ref_no = f"PRI-{r['patient_id']:04d}"
+        ref_no = f"MED-{r['patient_id']:04d}"
         display_ref_no = f"{ref_no} / {r['manual_bill_no']}" if r["manual_bill_no"] else ref_no
         date_str = str(r["created_at"] or "").split(" ")[0]
         patient_name = f"{r['title'] or ''} {r['name'] or ''}".strip()
@@ -14101,7 +14144,7 @@ def sales_analytics_page(
             </tr>
             """
             for i in _items:
-                _ref = f"PRI-{i['patient_id']:04d}"
+                _ref = f"MED-{i['patient_id']:04d}"
                 _disp = f"{_ref} / {i['manual_bill_no']}" if i["manual_bill_no"] else _ref
                 _date = str(i["created_at"] or "").split(" ")[0].split("T")[0]
                 _pname = f"{i['title'] or ''} {i['name'] or ''}".strip()
@@ -14140,7 +14183,7 @@ def sales_analytics_page(
         table_header_html = "<th>Date / Time</th><th>Invoice / Lab No</th><th>Patient Name</th><th>Doctor Name</th><th>Collecting Center</th><th style='text-align:right;'>Cancelled Bill Amount (LKR)</th>"
         body_rows = ""
         for r in cancelled_rows:
-            ref_no = f"PRI-{r['patient_id']:04d}"
+            ref_no = f"MED-{r['patient_id']:04d}"
             display_ref_no = f"{ref_no} / {r['manual_bill_no']}" if r["manual_bill_no"] else ref_no
             date_str = str(r["created_at"] or "")
             patient_name = f"{r['title'] or ''} {r['name'] or ''}".strip()
@@ -14169,7 +14212,7 @@ def sales_analytics_page(
         table_header_html = "<th>Date</th><th>Invoice/Lab No</th><th>Patient Name</th><th>Test(s) Performed</th><th>Doctor</th><th>Center</th><th style='text-align:right;'>Amount (LKR)</th>"
         body_rows = ""
         for r in sales_rows:
-            ref_no = f"PRI-{r['patient_id']:04d}"
+            ref_no = f"MED-{r['patient_id']:04d}"
             display_ref_no = f"{ref_no} / {r['manual_bill_no']}" if r["manual_bill_no"] else ref_no
             date_str = str(r["created_at"] or "").split(" ")[0]
             patient_name = f"{r['title'] or ''} {r['name'] or ''}".strip()
@@ -14200,7 +14243,7 @@ def sales_analytics_page(
     <!DOCTYPE html>
     <html lang="en">
     <head>
-        <title>Sales & Financial Analytics - PRIME MEDICAL LABORATORY</title>
+        <title>Sales & Financial Analytics - MEDISTAR MEDICAL LABORATORY</title>
         <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
         <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
         <style>
@@ -14306,7 +14349,7 @@ def sales_analytics_page(
                         <h3 style="margin:0; font-size:17px;">{table_title}</h3>
                         <p style="margin:4px 0 0 0; font-size:12px; color: var(--text-muted);">Date Range: {label_start} to {label_end}</p>
                     </div>
-                    <span style="font-size:12px; font-weight:bold; color: var(--text-muted);">PRIME MEDICAL LABORATORY</span>
+                    <span style="font-size:12px; font-weight:bold; color: var(--text-muted);">MEDISTAR MEDICAL LABORATORY</span>
                 </div>
 
                 <table id="exportTable">
@@ -14330,6 +14373,7 @@ def sales_analytics_page(
     </body>
     </html>
     """
+
 
 # =============================================================
 # WHATSAPP MARKETING / FESTIVAL BROADCAST
@@ -14819,7 +14863,8 @@ async def marketing_upload(request: Request, file: UploadFile = File(...)):
         conn.commit()
         media_id = cur.lastrowid
         base = str(request.base_url).rstrip("/")
-        # Meta/WhatsApp must fetch the image over public HTTPS; upgrade http:// behind proxies.
+        # WhatsApp/Meta must fetch the image over public HTTPS; behind a proxy
+        # base_url can come back as http://, so upgrade it for non-local hosts.
         if base.startswith("http://") and not any(h in base for h in ("localhost", "127.0.0.1")):
             base = "https://" + base[len("http://"):]
         return JSONResponse({"ok": True, "url": f"{base}/marketing-media/{media_id}", "id": media_id})
