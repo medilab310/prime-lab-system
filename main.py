@@ -1598,8 +1598,15 @@ def wrap_page_in_shell(page_html: str, user: dict, path: str, query: str):
     page_title = ""
     if title_m:
         page_title = html.unescape(re.sub(r"<[^>]+>", "", title_m.group(1))).strip()
-        page_title = re.sub(r"^Lab System\s*-\s*", "", page_title)
-        page_title = re.sub(r"\s*-\s*PRIME MEDICAL LABORATORY.*$", "", page_title)
+        # Normalize legacy page titles before showing them in the shared blue
+        # title bar. Routes used different title formats and capitalization,
+        # which caused the laboratory brand to appear beside the page heading.
+        page_title = re.sub(r"^Lab System\\s*[-|:]\\s*", "", page_title, flags=re.I)
+        _lab_brand = r"PRIME\\s+MEDICAL\\s+LABORATORY"
+        page_title = re.sub(rf"^\\s*{_lab_brand}\\s*[-|:–—]\\s*", "", page_title, flags=re.I)
+        page_title = re.sub(rf"\\s*[-|:–—]\\s*{_lab_brand}\\s*$", "", page_title, flags=re.I)
+        page_title = re.sub(rf"\\s*[|•]\\s*{_lab_brand}\\s*$", "", page_title, flags=re.I)
+        page_title = re.sub(r"\\s+", " ", page_title).strip(" -|:–—")
 
     # Remove every "Back to Dashboard" style link - the sidebar replaces them.
     body_inner = _RE_SHELL_DASH_LINK.sub("", body_inner)
