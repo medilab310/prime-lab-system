@@ -1616,10 +1616,10 @@ def wrap_page_in_shell(page_html: str, user: dict, path: str, query: str):
     # Consistent screenshot-style page heading, without changing route content.
     if path.startswith("/patient-results/") or path.startswith("/test-entry/"):
         title_icon = "fa-print"
-        title_text = "CITY LABORATORY - TEST RESULTS & PRINT"
+        title_text = "TEST RESULTS & PRINT"
     else:
         title_icon = icon
-        title_text = "CITY LABORATORY - " + (page_title or (nav_item[1] if nav_item else "LABORATORY SYSTEM")).upper()
+        title_text = (page_title or (nav_item[1] if nav_item else "LABORATORY SYSTEM")).upper()
     page_titlebar = (
         '<div class="ms-page-titlebar"><i class="fa-solid ' + title_icon + '"></i>'
         '<span>' + html.escape(title_text) + '</span><i class="ms-titlebar-rule"></i></div>'
@@ -8112,6 +8112,103 @@ def enter_results_compat(patient_id: Optional[int] = None, test_id: Optional[int
 
 
 # -------------------------------------------------------------
+# PATIENT PREVIOUS VISIT HISTORY (READ ONLY)
+# -------------------------------------------------------------
+@app.get("/patient-history/{patient_id}", response_class=HTMLResponse)
+def patient_previous_history(patient_id: int):
+    """Show prior visit/result history for the selected patient without editing data."""
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute("SELECT * FROM patients WHERE id = ?", (patient_id,))
+        current = cursor.fetchone()
+        if not current:
+            return HTMLResponse("<h3>Patient not found.</h3>", status_code=404)
+        patient = dict(current)
+        phone = str(patient.get("phone") or "").strip()
+        name = str(patient.get("name") or "").strip()
+        gender = str(patient.get("gender") or "").strip()
+
+        if phone:
+            cursor.execute("""
+                SELECT id, title, name, created_at
+                FROM patients
+                WHERE id <> ? AND COALESCE(is_cancelled, 0) = 0 AND phone = ?
+                ORDER BY id DESC LIMIT 100
+            """, (patient_id, phone))
+        elif name:
+            cursor.execute("""
+                SELECT id, title, name, created_at
+                FROM patients
+                WHERE id <> ? AND COALESCE(is_cancelled, 0) = 0
+                  AND LOWER(TRIM(COALESCE(name, ''))) = LOWER(TRIM(?))
+                  AND LOWER(TRIM(COALESCE(gender, ''))) = LOWER(TRIM(?))
+                ORDER BY id DESC LIMIT 100
+            """, (patient_id, name, gender))
+        else:
+            cursor.execute("SELECT id, title, name, created_at FROM patients WHERE id = -1")
+        visits = cursor.fetchall()
+
+        visit_blocks = []
+        for visit in visits:
+            vid = int(visit["id"])
+            cursor.execute("""
+                SELECT pat.test_id, pat.result, COALESCE(NULLIF(t.test_code, ''), t.test_name, 'Test') AS test_code,
+                       COALESCE(t.test_name, 'Unknown Test') AS test_name
+                FROM patient_assigned_tests pat
+                LEFT JOIN tests t ON t.id = pat.test_id
+                WHERE pat.patient_id = ? ORDER BY pat.id
+            """, (vid,))
+            visit_tests = cursor.fetchall()
+            test_rows = []
+            for test in visit_tests:
+                tid = int(test["test_id"] or 0)
+                cursor.execute("""
+                    SELECT COALESCE(tp.param_name, 'Parameter') AS parameter_name,
+                           ppr.result_value, COALESCE(tp.unit, '') AS unit
+                    FROM patient_parameter_results ppr
+                    LEFT JOIN test_parameters tp ON tp.id = ppr.parameter_id
+                    WHERE ppr.patient_id = ? AND ppr.test_id = ?
+                      AND ppr.result_value IS NOT NULL AND TRIM(ppr.result_value) <> ''
+                    ORDER BY ppr.id
+                """, (vid, tid))
+                values = cursor.fetchall()
+                rows_html = "".join(
+                    '<tr><td>' + html.escape(str(v["parameter_name"] or "Parameter")) + '</td><td><strong>' +
+                    html.escape(str(v["result_value"] or "")) + '</strong></td><td>' + html.escape(str(v["unit"] or "")) + '</td></tr>'
+                    for v in values
+                )
+                if not rows_html and test["result"] and str(test["result"]).strip():
+                    rows_html = '<tr><td>Main Result</td><td><strong>' + html.escape(str(test["result"])) + '</strong></td><td></td></tr>'
+                if not rows_html:
+                    rows_html = '<tr><td colspan="3" style="color:#94a3b8;">No saved result values for this test.</td></tr>'
+                test_rows.append(
+                    '<section class="history-test"><h3>' + html.escape(str(test["test_code"] or "Test")) +
+                    ' <small>' + html.escape(str(test["test_name"] or "")) + '</small></h3>' +
+                    '<table><thead><tr><th>Parameter</th><th>Previous Result</th><th>Unit</th></tr></thead><tbody>' + rows_html + '</tbody></table></section>'
+                )
+            visit_date = html.escape(str(visit["created_at"] or "Date not recorded"))
+            visit_ref = html.escape(f"Visit #{vid}")
+            visit_blocks.append(
+                '<article class="history-visit"><header><strong>' + visit_date + '</strong><span>' + visit_ref + '</span></header>' +
+                (''.join(test_rows) if test_rows else '<p class="empty">No tests were recorded for this visit.</p>') + '</article>'
+            )
+        safe_name = html.escape(((patient.get("title") or "") + " " + name).strip())
+        if not phone and not name:
+            identity_note = "No phone number or patient name is available to match earlier visits."
+        elif not visits:
+            identity_note = "No earlier visits were found using the available patient matching details."
+        else:
+            identity_note = f"Showing {len(visits)} earlier visit(s)."
+        return HTMLResponse(f"""<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>Previous Patient History</title>
+        <style>body{{margin:0;padding:24px;background:#f1f5fb;color:#172554;font-family:Segoe UI,Arial,sans-serif}}.wrap{{max-width:1100px;margin:auto}}.head{{background:#17479b;color:#fff;padding:18px 22px;border-radius:12px;font-size:20px;font-weight:800;box-shadow:0 3px 10px #0001}}.sub{{background:#fff;border:1px solid #dbe4f0;border-radius:10px;padding:14px 18px;margin:16px 0;color:#334155}}.history-visit{{background:#fff;border:1px solid #dbe4f0;border-radius:12px;padding:16px;margin:14px 0;box-shadow:0 3px 12px #00000008}}.history-visit>header{{display:flex;justify-content:space-between;gap:10px;border-bottom:1px solid #e2e8f0;padding-bottom:10px;margin-bottom:12px}}.history-test{{margin:12px 0 16px}}.history-test h3{{font-size:14px;color:#17479b;margin:0 0 7px}}.history-test small{{font-weight:500;color:#64748b;margin-left:6px}}table{{width:100%;border-collapse:collapse;font-size:13px}}th,td{{text-align:left;padding:8px;border-bottom:1px solid #edf2f7}}th{{color:#64748b;background:#f8fafc}}.empty{{color:#94a3b8}}.back{{display:inline-block;margin-top:12px;color:#17479b;font-weight:700;text-decoration:none}}@media(max-width:600px){{body{{padding:12px}}.history-visit>header{{flex-direction:column}}}}</style></head><body><main class="wrap"><div class="head">Previous Patient History</div><div class="sub"><strong>{safe_name}</strong><br><span>{html.escape(phone or 'Phone not recorded')} · {identity_note}</span></div>{''.join(visit_blocks) if visit_blocks else '<div class="history-visit empty">No previous visit history available.</div>'}<a class="back" href="/patient-results/{patient_id}">← Back to Result Entry</a></main></body></html>""")
+    except Exception as exc:
+        return HTMLResponse("<h3>Unable to load previous history.</h3><p>Please contact the system administrator.</p>", status_code=500)
+    finally:
+        conn.close()
+
+
+# -------------------------------------------------------------
 # 2. DEDICATED TEST ENTRY & PRINT PAGE (With Lock & Reset Unlock Mechanism)
 # -------------------------------------------------------------
 @app.post("/reset-test-results/{patient_id}/{test_id}")
@@ -8870,6 +8967,7 @@ def patient_results(request: Request, patient_id: int, updated: Optional[str] = 
         cursor.execute("""
             SELECT pat.id as assigned_id, pat.test_id, pat.result, pat.comment,
                    COALESCE(t.test_name, tt.test_name, 'Unknown Test') as test_name,
+                   COALESCE(NULLIF(t.test_code, ''), NULLIF(t.test_name, ''), tt.test_name, 'Test') as test_code_label,
                    COALESCE(t.category, tt.category, 'General Tests') as category_name
             FROM patient_assigned_tests pat
             LEFT JOIN tests t ON pat.test_id = t.id
@@ -8880,7 +8978,8 @@ def patient_results(request: Request, patient_id: int, updated: Optional[str] = 
     except:
         cursor.execute("""
             SELECT pat.id as assigned_id, pat.test_id, pat.result, pat.comment,
-                   COALESCE(t.test_name, 'Unknown Test') as test_name, 
+                   COALESCE(t.test_name, 'Unknown Test') as test_name,
+                   COALESCE(NULLIF(t.test_code, ''), NULLIF(t.test_name, ''), 'Test') as test_code_label,
                    'General Tests' as category_name
             FROM patient_assigned_tests pat
             LEFT JOIN tests t ON pat.test_id = t.id
@@ -8916,6 +9015,8 @@ def patient_results(request: Request, patient_id: int, updated: Optional[str] = 
             for t in cat_tests:
                 t_id = t["test_id"]
                 t_name = t["test_name"]
+                # Compact tab label: prefer the configured test code (FBC, LIPID, etc.).
+                t_code_label = t["test_code_label"] if "test_code_label" in t.keys() else t_name
                 assigned_id = t["assigned_id"]
                 main_result = t["result"] if t["result"] else ""
                 test_comment = t["comment"] if "comment" in t.keys() and t["comment"] else ""
@@ -9044,7 +9145,7 @@ def patient_results(request: Request, patient_id: int, updated: Optional[str] = 
                 """ if has_results else ""
 
                 categories_html += f"""
-                <div class="result-test-card" data-test-id="{t_id}" data-test-name="{html.escape(str(t_name), quote=True)}" style="background: #ffffff; border: 1px solid #cbd5e1; border-radius: 8px; padding: 12px 14px; margin-bottom: 10px; box-shadow: 0 2px 5px rgba(0,0,0,0.03);">
+                <div class="result-test-card" data-test-id="{t_id}" data-test-name="{html.escape(str(t_code_label or t_name), quote=True)}" style="background: #ffffff; border: 1px solid #cbd5e1; border-radius: 8px; padding: 12px 14px; margin-bottom: 10px; box-shadow: 0 2px 5px rgba(0,0,0,0.03);">
                     <form action="/save-test-results" method="post" style="margin: 0;">
                         <input type="hidden" name="patient_id" value="{p_id}">
                         <input type="hidden" name="active_test_id" value="{t_id}">
@@ -9339,7 +9440,15 @@ def patient_results(request: Request, patient_id: int, updated: Optional[str] = 
             <div class="main-grid">
                 <!-- LEFT SIDE: Editable Patient Info Form -->
                 <div class="card-box" style="height: fit-content;">
-                    <h3><span><i class="fa-solid fa-user-pen"></i> Edit Patient Info</span> <span style="font-size: 12px; opacity: 0.7;">#{p_id}</span></h3>
+                    <h3 style="gap:8px; flex-wrap:wrap;">
+                        <span><i class="fa-solid fa-user-pen"></i> Edit Patient Info</span>
+                        <span style="display:flex;align-items:center;gap:8px;">
+                            <a href="/patient-history/{p_id}" target="_blank" rel="noopener" style="background:#eaf2ff;color:#0d47a1;border:1px solid #bfdbfe;padding:6px 10px;border-radius:7px;text-decoration:none;font-size:11px;font-weight:700;white-space:nowrap;">
+                                <i class="fa-solid fa-clock-rotate-left"></i> Previous History
+                            </a>
+                            <span style="font-size:12px;opacity:.7;">#{p_id}</span>
+                        </span>
+                    </h3>
                     <div style="font-size:15px; font-weight:700; color:#0f172a; margin:-10px 0 16px 0;">{p_title} {p_name}</div>
                     <form action="/update-patient-details" method="post">
                         <input type="hidden" name="patient_id" value="{p_id}">
