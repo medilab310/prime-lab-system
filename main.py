@@ -8967,7 +8967,7 @@ def patient_results(request: Request, patient_id: int, updated: Optional[str] = 
         cursor.execute("""
             SELECT pat.id as assigned_id, pat.test_id, pat.result, pat.comment,
                    COALESCE(t.test_name, tt.test_name, 'Unknown Test') as test_name,
-                   COALESCE(NULLIF(t.test_code, ''), NULLIF(t.test_name, ''), tt.test_name, 'Test') as test_code_label,
+                   COALESCE(NULLIF(TRIM(t.test_code), ''), 'TEST-' || pat.test_id) as test_code_label,
                    COALESCE(t.category, tt.category, 'General Tests') as category_name
             FROM patient_assigned_tests pat
             LEFT JOIN tests t ON pat.test_id = t.id
@@ -8979,7 +8979,7 @@ def patient_results(request: Request, patient_id: int, updated: Optional[str] = 
         cursor.execute("""
             SELECT pat.id as assigned_id, pat.test_id, pat.result, pat.comment,
                    COALESCE(t.test_name, 'Unknown Test') as test_name,
-                   COALESCE(NULLIF(t.test_code, ''), NULLIF(t.test_name, ''), 'Test') as test_code_label,
+                   COALESCE(NULLIF(TRIM(t.test_code), ''), 'TEST-' || pat.test_id) as test_code_label,
                    'General Tests' as category_name
             FROM patient_assigned_tests pat
             LEFT JOIN tests t ON pat.test_id = t.id
@@ -9154,7 +9154,6 @@ def patient_results(request: Request, patient_id: int, updated: Optional[str] = 
                         
                         <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #f1f5f9; padding-bottom: 8px; margin-bottom: 10px;">
                             <div style="display: flex; align-items: center; gap: 10px;">
-                                <strong style="color: #0f172a; font-size: 15px;"><i class="fa-solid fa-vial"></i> {t_name}</strong>
                                 {lock_badge_html}
                             </div>
                             
@@ -9417,7 +9416,7 @@ def patient_results(request: Request, patient_id: int, updated: Optional[str] = 
                     var btn = document.createElement('button');
                     btn.type = 'button'; btn.className = 'result-test-tab';
                     btn.setAttribute('role', 'tab'); btn.setAttribute('data-test-id', id);
-                    btn.textContent = card.getAttribute('data-test-name') || ('Test ' + id);
+                    btn.textContent = card.getAttribute('data-test-name') || ('TEST-' + id);
                     btn.addEventListener('click', function() {{ activate(id); }});
                     tabBar.appendChild(btn);
                 }});
