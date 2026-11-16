@@ -1604,6 +1604,22 @@ def wrap_page_in_shell(page_html: str, user: dict, path: str, query: str):
     # Remove every "Back to Dashboard" style link - the sidebar replaces them.
     body_inner = _RE_SHELL_DASH_LINK.sub("", body_inner)
 
+    # The shared shell already renders the page title in the blue title bar.
+    # Some legacy pages also render the same title as their first h1/h2/h3,
+    # which creates a duplicated, smaller heading immediately underneath.
+    # Remove only headings whose visible text exactly matches this page title;
+    # leave all other page content and headings untouched.
+    if page_title:
+        _duplicate_title = re.sub(r"\s+", " ", page_title).strip().casefold()
+        body_inner = re.sub(
+            r"<(h[1-3])\b([^>]*)>(.*?)</\1\s*>",
+            lambda m: "" if html.unescape(
+                re.sub(r"\s+", " ", re.sub(r"<[^>]*>", " ", m.group(3)))
+            ).strip().casefold() == _duplicate_title else m.group(0),
+            body_inner,
+            flags=re.I | re.S,
+        )
+
     active = _shell_active_key(path, query)
     nav_item = _shell_nav_item(active)
     icon = nav_item[2] if nav_item else "fa-file-lines"
