@@ -1273,6 +1273,11 @@ _SHELL_EXTRA_CSS = """
 .ms-brand{flex:0 1 auto;}
 html body.ms{overflow-x:hidden;}
 .ms-layout,.ms-main{min-width:0;}
+.ms-page-titlebar{display:flex;align-items:center;gap:13px;min-height:56px;margin:0 6px 16px;padding:0 28px;border-radius:16px;background:linear-gradient(100deg,#17499f 0%,#10449b 58%,#17499f 100%);color:#fff;box-shadow:0 3px 7px rgba(15,55,130,.16);font-size:22px;font-weight:800;letter-spacing:.2px;}
+.ms-page-titlebar>i:first-child{font-size:23px;flex:0 0 auto;}
+.ms-titlebar-rule{height:3px;flex:1;min-width:24px;margin-left:18px;border-radius:4px;background:rgba(255,255,255,.22);}
+.ms-crumb{margin:0 6px 16px !important;}
+@media(max-width:640px){.ms-page-titlebar{min-height:48px;margin:0 0 12px;padding:0 14px;border-radius:12px;font-size:15px;gap:9px}.ms-page-titlebar>i:first-child{font-size:18px}.ms-titlebar-rule{margin-left:4px}.ms-crumb{margin:0 0 12px !important}}
 .ms-mobile-only{display:none;}
 @media (max-width:1100px){.ms-brandtxt h1{font-size:19px;letter-spacing:.3px;}}
 @media (max-width:992px){
@@ -1608,6 +1613,17 @@ def wrap_page_in_shell(page_html: str, user: dict, path: str, query: str):
         '<i class="fa-solid fa-chevron-right sep"></i>'
         f'<span><i class="fa-solid {icon}"></i> {crumb_title}</span></div>'
     )
+    # Consistent screenshot-style page heading, without changing route content.
+    if path.startswith("/patient-results/") or path.startswith("/test-entry/"):
+        title_icon = "fa-print"
+        title_text = "CITY LABORATORY - TEST RESULTS & PRINT"
+    else:
+        title_icon = icon
+        title_text = "CITY LABORATORY - " + (page_title or (nav_item[1] if nav_item else "LABORATORY SYSTEM")).upper()
+    page_titlebar = (
+        '<div class="ms-page-titlebar"><i class="fa-solid ' + title_icon + '"></i>'
+        '<span>' + html.escape(title_text) + '</span><i class="ms-titlebar-rule"></i></div>'
+    )
 
     fa_link = ""
     if "font-awesome" not in head_inner.lower():
@@ -1622,7 +1638,7 @@ def wrap_page_in_shell(page_html: str, user: dict, path: str, query: str):
         + '</head><body class="ms ms-wrapped">'
         + _shell_header_html(user)
         + '<div class="ms-layout">' + _shell_sidebar_html(user, active)
-        + '<main class="ms-main">' + crumb + '<div class="ms-page">' + body_inner + '</div></main></div>'
+        + '<main class="ms-main">' + page_titlebar + crumb + '<div class="ms-page">' + body_inner + '</div></main></div>'
         + "<script>" + _SHELL_CORE_JS + "</script><script>" + _SHELL_EXTRA_JS + "</script>"
         + "</body></html>"
     )
@@ -8891,7 +8907,7 @@ def patient_results(request: Request, patient_id: int, updated: Optional[str] = 
     if tests:
         for category, cat_tests in tests_by_category.items():
             categories_html += f"""
-            <div style="margin-bottom: 25px;">
+            <div class="result-test-category" style="margin-bottom: 25px;">
                 <h4 style="background: #e2e8f0; color: #0d47a1; padding: 10px 14px; border-radius: 8px; font-size: 14px; margin-bottom: 15px; font-weight: 700; border-left: 4px solid #0d47a1;">
                     <i class="fa-solid fa-layer-group"></i> {category}
                 </h4>
@@ -9028,9 +9044,10 @@ def patient_results(request: Request, patient_id: int, updated: Optional[str] = 
                 """ if has_results else ""
 
                 categories_html += f"""
-                <div style="background: #ffffff; border: 1px solid #cbd5e1; border-radius: 8px; padding: 12px 14px; margin-bottom: 10px; box-shadow: 0 2px 5px rgba(0,0,0,0.03);">
+                <div class="result-test-card" data-test-id="{t_id}" data-test-name="{html.escape(str(t_name), quote=True)}" style="background: #ffffff; border: 1px solid #cbd5e1; border-radius: 8px; padding: 12px 14px; margin-bottom: 10px; box-shadow: 0 2px 5px rgba(0,0,0,0.03);">
                     <form action="/save-test-results" method="post" style="margin: 0;">
                         <input type="hidden" name="patient_id" value="{p_id}">
+                        <input type="hidden" name="active_test_id" value="{t_id}">
                         <input type="hidden" name="test_id" value="{t_id}">
                         <input type="hidden" name="assigned_id" value="{assigned_id}">
                         
@@ -9216,8 +9233,15 @@ def patient_results(request: Request, patient_id: int, updated: Optional[str] = 
             .container {{ max-width: 1400px; margin: auto; }}
             .top-bar {{ display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; }}
             .back-link {{ color: #0d47a1; text-decoration: none; font-weight: 700; font-size: 14px; display: flex; align-items: center; gap: 6px; }}
-            .main-grid {{ display: grid; grid-template-columns: 360px 1fr; gap: 22px; }}
+            .main-grid {{ display: grid; grid-template-columns: minmax(360px, 0.36fr) minmax(0, 1fr); gap: 22px; align-items: start; }}
             @media (max-width: 992px) {{ .main-grid {{ grid-template-columns: 1fr; }} }}
+            .result-test-tabs {{ display:flex; flex-wrap:wrap; gap:9px; margin:0 0 12px; }}
+            .result-test-tab {{ min-width:145px; padding:10px 16px; border:1.5px solid #2563eb; border-radius:12px; background:#eff6ff; color:#0f172a; font-size:14px; font-weight:700; cursor:pointer; text-align:center; }}
+            .result-test-tab:before {{ content:'•'; color:#6d28d9; margin-right:8px; }}
+            .result-test-tab.active {{ background:#ddd6fe; border-color:#8b5cf6; color:#111827; box-shadow:0 2px 7px rgba(109,40,217,.12); }}
+            .result-test-card {{ background:#fff !important; border-color:#cbd5e1 !important; }}
+            .result-test-category > h4 {{ background:#e2e8f0 !important; border-left-color:#0d47a1 !important; }}
+            @media(max-width:640px) {{ .card-box {{ padding:14px; }} .result-test-tab {{ flex:1 1 42%; min-width:0; padding:9px 8px; }} }}
             .card-box {{ background: white; padding: 22px; border-radius: 12px; box-shadow: 0px 8px 24px rgba(0,0,0,0.05); border: 1px solid #e2e8f0; }}
             .card-box h3 {{ font-size: 16px; color: #0d47a1; font-weight: 700; margin-bottom: 18px; border-bottom: 2px solid #f1f5f9; padding-bottom: 10px; display: flex; justify-content: space-between; align-items: center; }}
             .form-group {{ margin-bottom: 14px; }}
@@ -9257,6 +9281,50 @@ def patient_results(request: Request, patient_id: int, updated: Optional[str] = 
                     if (inputs[nextIdx].select) inputs[nextIdx].select();
                 }}
             }}
+            // Test tabs are operator-controlled. Saving a test returns to that
+            // same test tab; no automatic advance to the next assigned test.
+            document.addEventListener('DOMContentLoaded', function() {{
+                var host = document.querySelector('.main-grid .card-box:last-child');
+                if (!host) return;
+                var cards = Array.prototype.slice.call(host.querySelectorAll('.result-test-card'));
+                if (!cards.length) return;
+                var tabBar = document.createElement('div');
+                tabBar.className = 'result-test-tabs';
+                tabBar.setAttribute('role', 'tablist');
+                var params = new URLSearchParams(window.location.search);
+                var requested = params.get('active_test_id');
+                var activeId = cards.some(function(c) {{ return c.getAttribute('data-test-id') === requested; }}) ? requested : cards[0].getAttribute('data-test-id');
+                function activate(id) {{
+                    cards.forEach(function(card) {{
+                        var active = card.getAttribute('data-test-id') === String(id);
+                        card.style.display = active ? 'block' : 'none';
+                    }});
+                    host.querySelectorAll('.result-test-category').forEach(function(group) {{
+                        var containsActive = !!group.querySelector('.result-test-card[data-test-id="' + String(id) + '"]');
+                        group.style.display = containsActive ? 'block' : 'none';
+                    }});
+                    Array.prototype.forEach.call(tabBar.querySelectorAll('button'), function(btn) {{
+                        var active = btn.getAttribute('data-test-id') === String(id);
+                        btn.classList.toggle('active', active);
+                        btn.setAttribute('aria-selected', active ? 'true' : 'false');
+                    }});
+                    host.querySelectorAll('input[name="active_test_id"]').forEach(function(input) {{ input.value = id; }});
+                    try {{ var u = new URL(window.location.href); u.searchParams.set('active_test_id', id); history.replaceState(null, '', u.toString()); }} catch(e) {{}}
+                }}
+                cards.forEach(function(card) {{
+                    var id = card.getAttribute('data-test-id');
+                    var btn = document.createElement('button');
+                    btn.type = 'button'; btn.className = 'result-test-tab';
+                    btn.setAttribute('role', 'tab'); btn.setAttribute('data-test-id', id);
+                    btn.textContent = card.getAttribute('data-test-name') || ('Test ' + id);
+                    btn.addEventListener('click', function() {{ activate(id); }});
+                    tabBar.appendChild(btn);
+                }});
+                var firstCategory = host.querySelector('.result-test-category');
+                if (firstCategory) host.insertBefore(tabBar, firstCategory);
+                else host.insertBefore(tabBar, host.firstChild);
+                activate(activeId);
+            }});
         </script>
     </head>
     <body>
@@ -11318,7 +11386,15 @@ async def save_test_results(request: Request):
         conn.commit()
         conn.close()
         
-        return RedirectResponse(url=f"/patient-results/{patient_id}?updated=results_saved", status_code=303)
+        active_test_id = form_data.get("active_test_id")
+        try:
+            active_test_id = int(active_test_id) if active_test_id else None
+        except (TypeError, ValueError):
+            active_test_id = None
+        redirect_url = f"/patient-results/{patient_id}?updated=results_saved"
+        if active_test_id:
+            redirect_url += f"&active_test_id={active_test_id}"
+        return RedirectResponse(url=redirect_url, status_code=303)
         
     except Exception as e:
         return HTMLResponse(content=f"<h3>Error saving: {str(e)}</h3>", status_code=500)
