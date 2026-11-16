@@ -1613,6 +1613,14 @@ def wrap_page_in_shell(page_html: str, user: dict, path: str, query: str):
     if path == "/reports" and "report_type=pricelist" in query:
         page_title = "Test Price List"
 
+    # These report pages are already titled by the shared blue title bar.
+    # Hide the legacy in-page blue header so each page has only one title box.
+    if path == "/reports" or path.startswith("/reports/") or path == "/reports/sales-analytics":
+        body_inner = (
+            '<style>.ms-page > .header.no-print{display:none !important;}</style>'
+            + body_inner
+        )
+
     # Remove every "Back to Dashboard" style link - the sidebar replaces them.
     body_inner = _RE_SHELL_DASH_LINK.sub("", body_inner)
 
