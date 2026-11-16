@@ -1601,12 +1601,17 @@ def wrap_page_in_shell(page_html: str, user: dict, path: str, query: str):
         # Normalize legacy page titles before showing them in the shared blue
         # title bar. Routes used different title formats and capitalization,
         # which caused the laboratory brand to appear beside the page heading.
-        page_title = re.sub(r"^Lab System\\s*[-|:]\\s*", "", page_title, flags=re.I)
-        _lab_brand = r"PRIME\\s+MEDICAL\\s+LABORATORY"
-        page_title = re.sub(rf"^\\s*{_lab_brand}\\s*[-|:–—]\\s*", "", page_title, flags=re.I)
-        page_title = re.sub(rf"\\s*[-|:–—]\\s*{_lab_brand}\\s*$", "", page_title, flags=re.I)
-        page_title = re.sub(rf"\\s*[|•]\\s*{_lab_brand}\\s*$", "", page_title, flags=re.I)
-        page_title = re.sub(r"\\s+", " ", page_title).strip(" -|:–—")
+        page_title = re.sub(r"^Lab System\s*[-|:]\s*", "", page_title, flags=re.I)
+        _lab_brand = r"PRIME\s+MEDICAL\s+LABORATORY"
+        page_title = re.sub(rf"^\s*{_lab_brand}\s*[-|:–—]\s*", "", page_title, flags=re.I)
+        page_title = re.sub(rf"\s*[-|:–—]\s*{_lab_brand}\s*$", "", page_title, flags=re.I)
+        page_title = re.sub(rf"\s*[|•]\s*{_lab_brand}\s*$", "", page_title, flags=re.I)
+        page_title = re.sub(r"\s+", " ", page_title).strip(" -|:–—")
+
+    # The price-list view shares /reports with the general analytics page.
+    # Give this query-specific view its own accurate shell heading.
+    if path == "/reports" and "report_type=pricelist" in query:
+        page_title = "Test Price List"
 
     # Remove every "Back to Dashboard" style link - the sidebar replaces them.
     body_inner = _RE_SHELL_DASH_LINK.sub("", body_inner)
@@ -4379,7 +4384,7 @@ def reports_page(request: Request, start_date: str = "", end_date: str = "", rep
     <body>
         <div class="header no-print">
             <div>
-                <h2>PRIME MEDICAL LABORATORY - REPORTS</h2>
+                <!-- Page title is supplied by the shared application shell. -->
             </div>
             <div>
                 <a href="/reports/sales-analytics" class="btn-secondary" style="padding: 6px 14px; font-size: 13px; background:#27ae60; margin-right:8px;">💰 Sales & Financial Analytics</a>
