@@ -9181,7 +9181,7 @@ def patient_results(request: Request, patient_id: int, updated: Optional[str] = 
                 """ if has_results else ""
 
                 categories_html += f"""
-                <div class="result-test-card" data-test-id="{t_id}" data-test-name="{html.escape(str(t_code_label or t_name), quote=True)}" style="background: #ffffff; border: 1px solid #cbd5e1; border-radius: 8px; padding: 12px 14px; margin-bottom: 10px; box-shadow: 0 2px 5px rgba(0,0,0,0.03);">
+                <div class="result-test-card" data-test-id="{t_id}" data-test-name="{html.escape(str(t_code_label or t_name), quote=True)}" data-saved="{"true" if has_results else "false"}" style="background: #ffffff; border: 1px solid #cbd5e1; border-radius: 8px; padding: 12px 14px; margin-bottom: 10px; box-shadow: 0 2px 5px rgba(0,0,0,0.03);">
                     <form action="/save-test-results" method="post" style="margin: 0;">
                         <input type="hidden" name="patient_id" value="{p_id}">
                         <input type="hidden" name="active_test_id" value="{t_id}">
@@ -9372,9 +9372,11 @@ def patient_results(request: Request, patient_id: int, updated: Optional[str] = 
             .main-grid {{ display: grid; grid-template-columns: minmax(360px, 0.36fr) minmax(0, 1fr); gap: 22px; align-items: start; }}
             @media (max-width: 992px) {{ .main-grid {{ grid-template-columns: 1fr; }} }}
             .result-test-tabs {{ display:flex; flex-wrap:wrap; gap:9px; margin:0 0 12px; }}
-            .result-test-tab {{ min-width:145px; padding:10px 16px; border:1.5px solid #2563eb; border-radius:12px; background:#eff6ff; color:#0f172a; font-size:14px; font-weight:700; cursor:pointer; text-align:center; }}
-            .result-test-tab:before {{ content:'•'; color:#6d28d9; margin-right:8px; }}
-            .result-test-tab.active {{ background:#ddd6fe; border-color:#8b5cf6; color:#111827; box-shadow:0 2px 7px rgba(109,40,217,.12); }}
+            .result-test-tab {{ min-width:145px; padding:10px 16px; border:1.5px solid #ef4444; border-radius:12px; background:#fee2e2; color:#991b1b; font-size:14px; font-weight:700; cursor:pointer; text-align:center; }}
+            .result-test-tab:before {{ content:'•'; color:#dc2626; margin-right:8px; }}
+            .result-test-tab[data-saved="true"] {{ background:#dcfce7; border-color:#22c55e; color:#166534; }}
+            .result-test-tab[data-saved="true"]:before {{ color:#16a34a; }}
+            .result-test-tab.active {{ box-shadow:0 0 0 2px rgba(15,23,42,.16); }}
             .result-test-card {{ background:#fff !important; border-color:#cbd5e1 !important; }}
             .result-test-category > h4 {{ background:#e2e8f0 !important; border-left-color:#0d47a1 !important; }}
             @media(max-width:640px) {{ .card-box {{ padding:14px; }} .result-test-tab {{ flex:1 1 42%; min-width:0; padding:9px 8px; }} }}
@@ -9452,6 +9454,7 @@ def patient_results(request: Request, patient_id: int, updated: Optional[str] = 
                     var btn = document.createElement('button');
                     btn.type = 'button'; btn.className = 'result-test-tab';
                     btn.setAttribute('role', 'tab'); btn.setAttribute('data-test-id', id);
+                    btn.setAttribute('data-saved', card.getAttribute('data-saved') === 'true' ? 'true' : 'false');
                     btn.textContent = card.getAttribute('data-test-name') || ('TEST-' + id);
                     btn.addEventListener('click', function() {{ activate(id); }});
                     tabBar.appendChild(btn);
