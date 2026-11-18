@@ -11887,6 +11887,40 @@ def _resolve_bundle_token(token: str):
                 pass
 
 
+
+# Shared JS for the public report pages: one click = file saved directly.
+# 1) fetch the server PDF and save it as a blob (no navigation, no new tab)
+# 2) if the server cannot build a PDF (e.g. WeasyPrint missing) fall back to
+#    in-browser PDF generation so the patient still gets a real file.
+_PUBLIC_DL_JS = """
+<script>
+function prSave(blob, name){
+  var u = URL.createObjectURL(blob), a = document.createElement('a');
+  a.href = u; a.download = name || 'Report.pdf';
+  document.body.appendChild(a); a.click();
+  setTimeout(function(){ try{ URL.revokeObjectURL(u); a.remove(); }catch(e){} }, 5000);
+}
+function prDl(a, localFn){
+  if (a.getAttribute('data-busy')) return false;
+  a.setAttribute('data-busy', '1');
+  var old = a.innerHTML;
+  a.innerHTML = '&#8987; Preparing PDF...';
+  var done = function(){ a.removeAttribute('data-busy'); a.innerHTML = old; };
+  fetch(a.getAttribute('href'), {credentials: 'omit', cache: 'no-store'}).then(function(r){
+    var ct = (r.headers.get('content-type') || '').toLowerCase();
+    if (!r.ok || ct.indexOf('application/pdf') < 0) throw new Error('nopdf');
+    var m = /filename="?([^";]+)"?/i.exec(r.headers.get('content-disposition') || '');
+    return r.blob().then(function(b){ prSave(b, m ? m[1] : 'Report.pdf'); done(); });
+  }).catch(function(){
+    done();
+    if (localFn) { localFn(); }
+    else { window.location.href = a.getAttribute('data-fallback') || a.getAttribute('href'); }
+  });
+  return false;
+}
+</script>
+"""
+
 @app.get("/public-report/all/{bundle_token}", response_class=HTMLResponse)
 def public_report_bundle(bundle_token: str, request: Request):
     """Public page listing ALL saved reports of one patient (single WhatsApp link)."""
@@ -11947,7 +11981,7 @@ def public_report_bundle(bundle_token: str, request: Request):
             f'''<section class="rep">
             <div class="rep-head">{html.escape(tname)}</div>
             <div class="rep-box"><iframe class="rep-frame" src="/public-report/{st}?embed=1" title="{html.escape(tname, quote=True)}" scrolling="no" loading="eager"></iframe></div>
-            <div class="rep-dl"><a href="/public-report/{st}/download">&#128196; Download PDF &ndash; {html.escape(tname)}</a></div>
+            <div class="rep-dl"><a href="/public-report/{st}/download" download data-fallback="/public-report/{st}?autodl=1" onclick="return prDl(this)">&#128196; Download PDF &ndash; {html.escape(tname)}</a></div>
             </section>'''
         )
     if not cards:
@@ -11976,6 +12010,7 @@ body{{font-family:Arial,sans-serif;background:#e9eef7;color:#1b2559;margin:0;pad
 <p>{('Reports for ' + who + ' &mdash; ') if who else ''}{len(cards)} report{'s' if len(cards) != 1 else ''}</p></div>
 {''.join(cards)}
 </div>
+{_PUBLIC_DL_JS}
 <script>
 var W=794;
 function fit(f){{try{{var d=f.contentDocument;if(!d)return;var box=f.parentNode;
@@ -11996,7 +12031,7 @@ window.addEventListener('resize',function(){{document.querySelectorAll('.rep-fra
 
 
 @app.get("/public-report/{token}", response_class=HTMLResponse)
-def public_report_view(token: str, request: Request, embed: int = 0):
+def public_report_view(token: str, request: Request, embed: int = 0, autodl: int = 0):
     """Public, unauthenticated, READ-ONLY view of exactly one report, reached
     from the QR code. Access = possession of the random token. It ignores any
     cookies, sets none, and exposes no staff controls or other patient data."""
@@ -12036,10 +12071,31 @@ def public_report_view(token: str, request: Request, embed: int = 0):
     )
     public_bar = f"""
     <div class="public-bar">
-        <a href="/public-report/{safe_token}/download" style="display:inline-block;background:#0f4c81;color:#fff;padding:11px 24px;border-radius:8px;text-decoration:none;font-weight:bold;font-size:14px;margin:2px 4px;">&#128196; Download PDF</a>
+        <a href="/public-report/{safe_token}/download" download onclick="return prDl(this, prLocalPdf)" style="display:inline-block;background:#0f4c81;color:#fff;padding:11px 24px;border-radius:8px;text-decoration:none;font-weight:bold;font-size:14px;margin:2px 4px;">&#128196; Download PDF</a>
         <button type="button" onclick="window.print()" style="display:inline-block;background:#0f172a;color:#fff;padding:11px 24px;border-radius:8px;border:none;font-weight:bold;font-size:14px;cursor:pointer;margin:2px 4px;">&#128424; Print</button>
     </div>
     """
+
+    local_pdf_js = ""
+    autodl_js = "window.addEventListener('load', function(){ setTimeout(prLocalPdf, 700); });" if autodl else ""
+    if not embed:
+        local_pdf_js = _PUBLIC_DL_JS + f"""
+<script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
+<script>
+function prLocalPdf(){{
+  var el = document.querySelector('.report-page') || document.body;
+  html2pdf().set({{
+    margin: 0, filename: 'Report_PRI-{patient_id:04d}_{test_id}.pdf',
+    image: {{type: 'jpeg', quality: 0.98}},
+    html2canvas: {{scale: 2, useCORS: true}},
+    jsPDF: {{unit: 'mm', format: 'a4', orientation: 'portrait'}}
+  }}).from(el).save();
+}}
+{autodl_js}
+</script>
+"""
+        public_bar = public_bar + local_pdf_js
 
     if embed:
         public_bar = ""
@@ -12075,7 +12131,7 @@ def public_report_download(token: str, request: Request):
     patient_id, test_id = target
     return _report_pdf_response(
         patient_id, test_id, request, public=True,
-        fallback_url=f"/public-report/{token}",
+        fallback_url=f"/public-report/{token}?autodl=1",
         public_report_layout=True,
     )
 
@@ -14967,7 +15023,7 @@ def whatsapp_marketing_page(request: Request, q: str = ""):
                     <button type="button" class="tpl-btn" onclick="applyTemplate('offer')"><i class="fa-solid fa-tag"></i> Special Offer / Checkup</button>
                 </div>
 
-                <textarea id="mkt-msg" placeholder="Type your message here... Use {{name}} to insert the patient's name."></textarea>
+                <textarea id="mkt-msg" placeholder="Type your message here... Use {{name}} to insert the patient's name.">Dear {{name}},\n\n\n\nThank you for choosing Prime Medical Laboratory.\n— Prime Medical Laboratory</textarea>
                 <div style="margin:10px 0; display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
                     <input type="hidden" id="mkt-image-url" value="">
                     <label style="background:#f1f5f9; border:1px dashed #94a3b8; padding:8px 14px; border-radius:8px; cursor:pointer; font-size:13px; font-weight:600; color:#475569;">
@@ -15035,12 +15091,12 @@ def whatsapp_marketing_page(request: Request, q: str = ""):
         </div>
         <script>
         var TEMPLATES = {{
-            newyear: "Happy Sinhala & Tamil New Year! {{name}}\\n\\nFrom all of us at Medistar Medical Laboratory. Wishing you and your family a prosperous year ahead. For all your health checkups, visit us or call.\\n\\nThank you!",
-            vesak: "Vesak Greetings! {{name}}\\n\\nMay the blessings of Vesak bring you peace, good health and happiness.\\n— Medistar Medical Laboratory",
-            christmas: "Merry Christmas! {{name}}\\n\\nWishing you joy, peace and good health this festive season.\\n— Medistar Medical Laboratory",
-            deepavali: "Happy Deepavali! {{name}}\\n\\nWishing you and your family a festival of lights filled with joy and good health.\\n— Medistar Medical Laboratory",
-            eid: "Eid Mubarak! {{name}}\\n\\nWishing you and your family a blessed Eid filled with joy and good health.\\n— Medistar Medical Laboratory",
-            offer: "Special Health Checkup Offer! {{name}}\\n\\nMedistar Medical Laboratory is offering a special discount on full body checkup packages this month. Visit us or call to book your appointment.\\n\\nThank you!"
+            newyear: "Happy Sinhala & Tamil New Year! {{name}}\\n\\nFrom all of us at Prime Medical Laboratory. Wishing you and your family a prosperous year ahead. For all your health checkups, visit us or call.\\n\\nThank you!",
+            vesak: "Vesak Greetings! {{name}}\\n\\nMay the blessings of Vesak bring you peace, good health and happiness.\\n— Prime Medical Laboratory",
+            christmas: "Merry Christmas! {{name}}\\n\\nWishing you joy, peace and good health this festive season.\\n— Prime Medical Laboratory",
+            deepavali: "Happy Deepavali! {{name}}\\n\\nWishing you and your family a festival of lights filled with joy and good health.\\n— Prime Medical Laboratory",
+            eid: "Eid Mubarak! {{name}}\\n\\nWishing you and your family a blessed Eid filled with joy and good health.\\n— Prime Medical Laboratory",
+            offer: "Special Health Checkup Offer! {{name}}\\n\\nPrime Medical Laboratory is offering a special discount on full body checkup packages this month. Visit us or call to book your appointment.\\n\\nThank you!"
         }};
         function applyTemplate(k){{ document.getElementById('mkt-msg').value = TEMPLATES[k] || ''; }}
         function updateCount(){{ document.getElementById('mkt-count').textContent = document.querySelectorAll('.mkt-pick:checked').length; }}
