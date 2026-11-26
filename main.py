@@ -149,6 +149,74 @@ class LibsqlRow:
         return f"<LibsqlRow {dict(zip(self._columns, self._data))!r}>"
 
 
+
+# --- Connection health helpers (added) -------------------------------------
+# On Vercel/serverless the process is frozen between requests, so the cached
+# Turso connection often comes back "stale" (Hrana stream expired / connection
+# closed). Three things are handled here:
+#   1. Normal SQL errors (duplicate column, UNIQUE, no such table...) are NOT
+#      connection failures and must not throw away the shared connection. The
+#      app triggers many of these on purpose (idempotent ALTER TABLE etc.), and
+#      every one used to force a full reconnect (TCP + TLS + auth) on the next
+#      query.
+#   2. A plain SELECT that fails because the connection is dead is retried once
+#      on a fresh connection (only when no uncommitted write is pending, so
+#      nothing can be silently lost).
+#   3. After a long idle gap the connection is checked with a tiny SELECT 1
+#      before real work starts, so the first real query doesn't hit a dead one.
+_TXN_DIRTY = False          # True while this connection has uncommitted writes
+_LAST_DB_USE = 0.0          # monotonic time of the last successful statement
+try:
+    _DB_IDLE_PING_SECONDS = float(os.getenv("DB_IDLE_PING_SECONDS", "10"))
+except ValueError:
+    _DB_IDLE_PING_SECONDS = 10.0
+
+_SQL_ERROR_MARKERS = (
+    "sqlite failure", "sqlite error", "constraint", "no such table", "no such column",
+    "duplicate column", "syntax error", "already exists", "has no column",
+    "unrecognized token", "datatype mismatch", "no such index", "not null",
+)
+
+
+def _is_sql_level_error(exc) -> bool:
+    """True when the error came from SQL itself (connection is healthy)."""
+    msg = str(exc).lower()
+    return any(m in msg for m in _SQL_ERROR_MARKERS)
+
+
+def _is_plain_select(args) -> bool:
+    try:
+        return str(args[0]).lstrip().upper().startswith("SELECT")
+    except Exception:
+        return False
+
+
+def _is_write_sql(args) -> bool:
+    """Statements that open an implicit transaction (uncommitted until commit).
+    DDL / SELECT / PRAGMA do not, so they must not block the safe SELECT retry."""
+    try:
+        first = str(args[0]).lstrip().split(None, 1)[0].upper()
+    except Exception:
+        return True
+    return first in ("INSERT", "UPDATE", "DELETE", "REPLACE", "BEGIN", "WITH", "SAVEPOINT")
+
+
+def _touch_db_use() -> None:
+    global _LAST_DB_USE
+    _LAST_DB_USE = time.monotonic()
+
+
+def _install_new_connection():
+    """Open a fresh libsql connection and make it the shared one.
+    Caller must already hold _CONNECTION_LOCK (or know no one else can race)."""
+    global _CACHED_TURSO_CONNECTION, _TXN_DIRTY
+    raw_conn = libsql.connect(database=TURSO_DATABASE_URL, auth_token=TURSO_AUTH_TOKEN)
+    _CACHED_TURSO_CONNECTION = _TursoConnectionWrapper(raw_conn)
+    _TXN_DIRTY = False
+    _touch_db_use()
+    return _CACHED_TURSO_CONNECTION
+
+
 class _TursoCursorWrapper:
     """
     Wraps a raw libsql cursor so fetchone()/fetchall()/fetchmany() return
@@ -172,34 +240,53 @@ class _TursoCursorWrapper:
         # without this, two concurrent requests could issue raw execute()
         # calls against the same shared libsql connection at the same
         # instant. The lock is only held for this one call, never across
-        # calls, so it cannot deadlock a request that forgets to release
-        # anything - it just guarantees no two statements ever hit the
-        # underlying connection at the exact same moment.
+        # calls.
+        global _TXN_DIRTY
         with _CONNECTION_LOCK:
             try:
                 self._raw_cursor.execute(*args, **kwargs)
-            except Exception:
-                # Don't leave a broken connection cached for every future
-                # request to keep failing against. Drop it so the next
-                # get_db_connection() call creates a fresh one. We deliberately
-                # do NOT retry the write right here - silently re-issuing an
-                # INSERT/UPDATE after an ambiguous network failure risks
-                # executing it twice, which is worse than surfacing this one
-                # error to the caller (existing except sqlite3.OperationalError
-                # / IntegrityError handling elsewhere in this file still works
-                # unchanged, since we re-raise the exact original exception).
+            except Exception as exc:
+                if _is_sql_level_error(exc):
+                    # A normal SQL error (duplicate column, UNIQUE violation,
+                    # missing table ...). The connection itself is fine, so
+                    # keep it - dropping it forced a reconnect every time.
+                    raise
+                # Real connection failure: never leave a broken connection
+                # cached for the next request.
+                was_dirty = _TXN_DIRTY
                 _reset_db_connection()
+                # Safe auto-retry: only a plain SELECT, and only if there was
+                # no uncommitted write on the dead connection (a retry on a
+                # new connection would otherwise silently lose that write).
+                # Writes are never re-issued (risk of executing twice).
+                if _is_plain_select(args) and not was_dirty:
+                    try:
+                        fresh = _install_new_connection()
+                        self._raw_cursor = fresh._raw_conn.cursor()
+                        self._raw_cursor.execute(*args, **kwargs)
+                        _touch_db_use()
+                        return self
+                    except Exception:
+                        _reset_db_connection()
+                        raise
                 raise
+            if _is_write_sql(args):
+                _TXN_DIRTY = True
+            _touch_db_use()
         return self
 
     def executemany(self, *args, **kwargs):
+        global _TXN_DIRTY
         with _CONNECTION_LOCK:
             self._raw_cursor.executemany(*args, **kwargs)
+            _TXN_DIRTY = True
         return self
 
     def executescript(self, *args, **kwargs):
+        global _TXN_DIRTY
         with _CONNECTION_LOCK:
             self._raw_cursor.executescript(*args, **kwargs)
+            _TXN_DIRTY = True
         return self
 
     def fetchone(self):
@@ -270,12 +357,16 @@ class _TursoConnectionWrapper:
         # against every other statement/commit in the app so one thread's
         # commit can never fire in the middle of another thread's
         # not-yet-committed statements on the shared connection.
+        global _TXN_DIRTY
         with _CONNECTION_LOCK:
             self._raw_conn.commit()
+            _TXN_DIRTY = False
 
     def rollback(self):
+        global _TXN_DIRTY
         with _CONNECTION_LOCK:
             self._raw_conn.rollback()
+            _TXN_DIRTY = False
 
     def __getattr__(self, name):
         return getattr(self._raw_conn, name)
@@ -305,17 +396,26 @@ def get_db_connection():
     twice).
     """
     global _CACHED_TURSO_CONNECTION
+    # Long idle gap (typical on serverless): verify the cached connection with
+    # a cheap SELECT 1 so the first real query doesn't hit a dead connection.
+    if (_CACHED_TURSO_CONNECTION is not None and not _TXN_DIRTY
+            and (time.monotonic() - _LAST_DB_USE) > _DB_IDLE_PING_SECONDS):
+        with _CONNECTION_LOCK:
+            if _CACHED_TURSO_CONNECTION is not None and not _TXN_DIRTY:
+                try:
+                    _ping = _CACHED_TURSO_CONNECTION._raw_conn.cursor()
+                    _ping.execute("SELECT 1")
+                    _ping.fetchall()
+                    _touch_db_use()
+                except Exception:
+                    _reset_db_connection()
     if _CACHED_TURSO_CONNECTION is None:
         # Double-checked locking: FastAPI's sync `def` routes run in a
         # thread pool, so two requests can race to create the first
-        # connection on a cold start. The lock only guards creation - it
-        # is not held during actual query execution, so concurrent
-        # requests still run their queries in parallel once the shared
-        # connection exists.
+        # connection on a cold start.
         with _CONNECTION_LOCK:
             if _CACHED_TURSO_CONNECTION is None:
-                raw_conn = libsql.connect(database=TURSO_DATABASE_URL, auth_token=TURSO_AUTH_TOKEN)
-                _CACHED_TURSO_CONNECTION = _TursoConnectionWrapper(raw_conn)
+                _install_new_connection()
     return _CACHED_TURSO_CONNECTION
 
 
@@ -323,8 +423,9 @@ def _reset_db_connection():
     """Drop the cached connection so the next get_db_connection() call
     creates a fresh one. Used when a query fails in a way that suggests
     the underlying connection itself has gone stale."""
-    global _CACHED_TURSO_CONNECTION
+    global _CACHED_TURSO_CONNECTION, _TXN_DIRTY
     _CACHED_TURSO_CONNECTION = None
+    _TXN_DIRTY = False
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -7012,6 +7113,10 @@ def _patient_age_years_from_row(row):
 
 def calculate_and_save_derived_results(cursor, patient_id, test_id):
     """Calculate all derived parameters after manual results are saved."""
+    # Operator switched "Auto calculate" off for this test: leave every
+    # derived value exactly as typed (no recalculation, no deletion).
+    if get_auto_calc_off(cursor, patient_id, test_id):
+        return []
     cursor.execute("SELECT * FROM patients WHERE id = ?", (patient_id,))
     patient = cursor.fetchone()
     if not patient:
@@ -7062,6 +7167,127 @@ def calculate_and_save_derived_results(cursor, patient_id, test_id):
         saved.append((param_name, value, note))
 
     return saved
+
+
+
+# -----------------------------------------------------------------------------
+# Per-test "Auto calculate" tick (added)
+# Auto-calculation stays ON by default. Unticking it (small checkbox on the
+# result-entry page) stores auto_calc_off=1 for that patient+test: derived
+# parameters (LDL/VLDL/ratio/eGFR) are then typed manually and are NOT
+# recalculated, overwritten or deleted - e.g. when Triglycerides >= 400 and the
+# Friedewald LDL cannot be calculated.
+# -----------------------------------------------------------------------------
+_AUTO_CALC_COL_READY = False
+
+
+def _ensure_auto_calc_column(cursor) -> bool:
+    global _AUTO_CALC_COL_READY
+    if _AUTO_CALC_COL_READY:
+        return True
+    try:
+        cursor.execute("PRAGMA table_info(patient_assigned_tests)")
+        cols = {row[1] for row in cursor.fetchall()}
+        if "auto_calc_off" not in cols:
+            try:
+                cursor.execute("ALTER TABLE patient_assigned_tests ADD COLUMN auto_calc_off INTEGER DEFAULT 0")
+            except Exception:
+                pass  # another request may have added it at the same moment
+            cursor.execute("PRAGMA table_info(patient_assigned_tests)")
+            cols = {row[1] for row in cursor.fetchall()}
+        _AUTO_CALC_COL_READY = "auto_calc_off" in cols
+    except Exception:
+        return False
+    return _AUTO_CALC_COL_READY
+
+
+def get_auto_calc_off(cursor, patient_id, test_id) -> bool:
+    """True when the operator switched auto-calculation OFF for this test."""
+    try:
+        if not _ensure_auto_calc_column(cursor):
+            return False
+        cursor.execute(
+            "SELECT MAX(COALESCE(auto_calc_off, 0)) FROM patient_assigned_tests "
+            "WHERE patient_id = ? AND test_id = ?", (patient_id, test_id))
+        row = cursor.fetchone()
+        return bool(row and row[0] and int(row[0]) == 1)
+    except Exception:
+        return False
+
+
+def set_auto_calc_off(cursor, patient_id, test_id, off: bool) -> None:
+    try:
+        if not _ensure_auto_calc_column(cursor):
+            return
+        cursor.execute(
+            "UPDATE patient_assigned_tests SET auto_calc_off = ? WHERE patient_id = ? AND test_id = ?",
+            (1 if off else 0, patient_id, test_id))
+    except Exception:
+        pass
+
+
+def save_manual_calculated_values(cursor, patient_id, test_id, form_data) -> None:
+    """Auto-calc is OFF: store exactly what the operator typed into the
+    calculated parameter boxes (blank clears the value)."""
+    cursor.execute(
+        "SELECT id FROM test_parameters WHERE test_id = ? AND COALESCE(is_calculated, 0) = 1", (test_id,))
+    for prow in cursor.fetchall():
+        pid = prow[0]
+        key = f"param_{test_id}_{pid}"
+        if key not in form_data:
+            continue
+        val = str(form_data.get(key) or "").strip()
+        if val == "":
+            cursor.execute(
+                "DELETE FROM patient_parameter_results WHERE patient_id = ? AND test_id = ? AND parameter_id = ?",
+                (patient_id, test_id, pid))
+        else:
+            cursor.execute("""
+                INSERT INTO patient_parameter_results (patient_id, test_id, parameter_id, result_value)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(patient_id, test_id, parameter_id)
+                DO UPDATE SET result_value = excluded.result_value
+            """, (patient_id, test_id, pid, val))
+
+
+_AUTO_CALC_JS = (
+    "<script>if(!window.autoCalcToggle){window.autoCalcToggle=function(cb){"
+    "var f=cb.form||document,auto=cb.checked,els=f.querySelectorAll('input[data-calc=\"1\"]'),i;"
+    "for(i=0;i<els.length;i++){var e=els[i];e.readOnly=auto;"
+    "if(auto){e.style.background='#eff6ff';e.style.color='#1d4ed8';e.style.fontWeight='700';e.style.borderColor='#93c5fd';e.placeholder='Auto calculated';}"
+    "else{e.style.background='#fff';e.style.color='#0f172a';e.style.fontWeight='400';e.style.borderColor='#cbd5e1';e.placeholder='Enter result...';}}"
+    "var b=f.querySelectorAll('.calc-badge');for(i=0;i<b.length;i++){b[i].style.display=auto?'inline':'none';}};}</script>"
+)
+
+
+def _auto_calc_toggle_html(cursor, patient_id, test_id, off=None, locked=False) -> str:
+    """Small, unobtrusive 'Auto calculate' tick. Empty string for tests that
+    have no calculated parameters. Ticked = auto ON (the default)."""
+    try:
+        cursor.execute(
+            "SELECT COUNT(*) FROM test_parameters WHERE test_id = ? AND COALESCE(is_calculated, 0) = 1",
+            (test_id,))
+        r = cursor.fetchone()
+        if not (r and int(r[0] or 0) > 0):
+            return ""
+    except Exception:
+        return ""
+    if off is None:
+        off = get_auto_calc_off(cursor, patient_id, test_id)
+    checked = "" if off else " checked"
+    disabled = " disabled" if locked else ""
+    present = "" if locked else f'<input type="hidden" name="auto_calc_present_{test_id}" value="1">'
+    return (
+        '<div style="display:flex;justify-content:flex-end;align-items:center;gap:6px;margin:0 0 6px 0;">'
+        f'{present}'
+        f'<label style="display:flex;align-items:center;gap:5px;font-size:11.5px;color:#64748b;cursor:{"not-allowed" if locked else "pointer"};" '
+        'title="Untick to type the calculated values (LDL, VLDL, ratio...) yourself, e.g. when Triglycerides are 400 or more.">'
+        f'<input type="checkbox" name="auto_calc_{test_id}" value="1"{checked}{disabled} '
+        'onchange="autoCalcToggle(this)" style="width:13px;height:13px;margin:0;">'
+        'Auto calculate'
+        '<span style="color:#94a3b8;">(untick for manual LDL, e.g. TG &ge; 400)</span></label></div>'
+        + _AUTO_CALC_JS
+    )
 
 
 # -----------------------------
@@ -8370,6 +8596,9 @@ def test_entry_page(patient_id: int, test_id: int):
     patient_age_days = patient_age_to_days(p_row)
     patient_gender = p_dict.get("gender") or ""
 
+    auto_calc_off = get_auto_calc_off(cursor, patient_id, test_id)
+    auto_calc_toggle_html = _auto_calc_toggle_html(cursor, patient_id, test_id, auto_calc_off, has_results)
+
     param_form_html = ""
     
     # Input field attributes: If already saved (has_results), make them disabled (Locked)
@@ -8443,6 +8672,15 @@ def test_entry_page(patient_id: int, test_id: int):
                 calc_attr = input_attr
                 badge = ''
 
+            calc_data_attr = ""
+            if is_calculated:
+                # data-calc lets the "Auto calculate" tick switch this box
+                # between read-only (auto) and manual entry without a reload.
+                calc_data_attr = ' data-calc="1"'
+                badge = badge.replace('<span style="', '<span class="calc-badge" style="' + ('display:none;' if auto_calc_off else ''), 1)
+                if auto_calc_off:
+                    calc_attr = input_attr
+
             # Reference range now gets its own right-hand helper column so the
             # operator can verify limits while typing, instead of being tucked
             # under the parameter name on the left.
@@ -8467,7 +8705,7 @@ def test_entry_page(patient_id: int, test_id: int):
             param_form_html += f"""
             <div style="display:grid; grid-template-columns: minmax(200px,2fr) minmax(260px,3.4fr) 62px 90px minmax(140px,1.6fr); margin-bottom: 4px; align-items:center; gap:10px;">
                 <label style="font-weight:600;color:#334155;font-size:14px;">{html.escape(str(p_name_val))}{badge}</label>
-                <input type="text" name="param_{test_id}_{p_id_param}" value="{html.escape(final_val)}" placeholder="{'Auto calculated' if is_calculated else 'Enter result...'}" class="param-input" onkeydown="handleParamKeyNav(event, this)" {calc_attr}>
+                <input type="text" name="param_{test_id}_{p_id_param}" value="{html.escape(final_val)}" placeholder="{'Auto calculated' if (is_calculated and not auto_calc_off) else 'Enter result...'}" class="param-input" onkeydown="handleParamKeyNav(event, this)" {calc_attr}{calc_data_attr}>
                 {bold_html}
                 {unit_html}
                 {ref_html}
@@ -8743,6 +8981,7 @@ def test_entry_page(patient_id: int, test_id: int):
                 <form action="/save-specific-test/{patient_id}/{test_id}" method="post">
                     {critical_box_html}
                     {abst_toggle_html}
+                    {auto_calc_toggle_html}
                     {param_form_html}
                     {save_action_html}
                 </form>
@@ -8891,7 +9130,15 @@ async def save_specific_test(patient_id: int, test_id: int, request: Request):
                     WHERE patient_id = ? AND test_id = ?
                 """, (value, patient_id, test_id))
 
-    # Automatically calculate derived parameters (LDL/VLDL/ratio/eGFR).
+    # "Auto calculate" tick (only present for tests with calculated parameters).
+    if form_data.get(f"auto_calc_present_{test_id}"):
+        _auto_off = not form_data.get(f"auto_calc_{test_id}")
+        set_auto_calc_off(cursor, patient_id, test_id, _auto_off)
+        if _auto_off:
+            save_manual_calculated_values(cursor, patient_id, test_id, form_data)
+
+    # Automatically calculate derived parameters (LDL/VLDL/ratio/eGFR);
+    # skipped by the function itself when Auto calculate is switched off.
     calculate_and_save_derived_results(cursor, patient_id, test_id)
 
     # Persist the "Hide ABST" preference for culture tests. The checkbox is
@@ -9235,6 +9482,7 @@ def patient_results(request: Request, patient_id: int, updated: Optional[str] = 
                         </div>
                         """
                     categories_html += "</div>"
+                    categories_html += _auto_calc_toggle_html(cursor, p_id, t_id, None, has_results)
                 else:
                     categories_html += f"""
                     <div style="display: flex; align-items: center; gap: 12px; margin-bottom: 12px;">
@@ -11524,6 +11772,11 @@ async def save_test_results(request: Request):
                     except ValueError:
                         pass
         for affected_test_id in affected_test_ids:
+            if form_data.get(f"auto_calc_present_{affected_test_id}"):
+                _auto_off = not form_data.get(f"auto_calc_{affected_test_id}")
+                set_auto_calc_off(cursor, patient_id, affected_test_id, _auto_off)
+                if _auto_off:
+                    save_manual_calculated_values(cursor, patient_id, affected_test_id, form_data)
             calculate_and_save_derived_results(cursor, patient_id, affected_test_id)
 
         for affected_test_id in affected_test_ids:
@@ -11597,7 +11850,7 @@ def _ensure_report_qr_table(cursor) -> None:
     _REPORT_QR_TABLE_READY = True
 
 
-def _get_or_create_report_qr_token(patient_id: int, test_id: int):
+def _get_or_create_report_qr_token_once(patient_id: int, test_id: int):
     """Returns the stable QR token for a report (creating it if needed), or
     None on any problem (callers then omit the QR - fail closed)."""
     conn = None
@@ -11633,7 +11886,7 @@ def _get_or_create_report_qr_token(patient_id: int, test_id: int):
         row = cursor.fetchone()
         return row[0] if row else None
     except Exception:
-        return None
+        raise
     finally:
         if conn is not None:
             try:
@@ -11642,7 +11895,7 @@ def _get_or_create_report_qr_token(patient_id: int, test_id: int):
                 pass
 
 
-def _resolve_report_qr_token(token: str):
+def _resolve_report_qr_token_once(token: str):
     """token -> (patient_id, test_id) or None. Never raises."""
     if not token or not _QR_TOKEN_RE.match(token):
         return None
@@ -11658,13 +11911,35 @@ def _resolve_report_qr_token(token: str):
         row = cursor.fetchone()
         return (row[0], row[1]) if row else None
     except Exception:
-        return None
+        raise
     finally:
         if conn is not None:
             try:
                 conn.close()
             except Exception:
                 pass
+
+
+def _get_or_create_report_qr_token(patient_id: int, test_id: int):
+    """Same contract as before (token or None - fail closed), but a single
+    connection hiccup no longer drops the QR: the idempotent lookup/insert is
+    retried once on a fresh connection."""
+    for attempt in (1, 2):
+        try:
+            return _get_or_create_report_qr_token_once(patient_id, test_id)
+        except Exception:
+            _reset_db_connection()
+    return None
+
+
+def _resolve_report_qr_token(token: str):
+    """token -> (patient_id, test_id) or None. Never raises (retries once)."""
+    for attempt in (1, 2):
+        try:
+            return _resolve_report_qr_token_once(token)
+        except Exception:
+            _reset_db_connection()
+    return None
 
 
 def _public_message_page(title: str, message: str, status_code: int) -> HTMLResponse:
@@ -11697,6 +11972,92 @@ def _legacy_qr_notice_page() -> HTMLResponse:
     )
 
 
+
+# ---- Local QR code (no third-party request) -------------------------------
+# The report used to load its QR from api.qrserver.com (and the barcode from
+# barcode.tec-it.com). When WeasyPrint builds a PDF it must download those
+# images first, so a slow/blocked external site made report generation hang
+# for ~10s per image or print without a QR. The QR is now drawn locally as an
+# SVG data: URI. Needs the tiny pure-Python `segno` package (or `qrcode`); if
+# neither is installed it falls back to the old remote URL so nothing breaks.
+_QR_DATA_URI_CACHE = {}
+
+
+def _qr_modules(text: str):
+    try:
+        import segno
+        qr = segno.make(text, error="l", micro=False)
+        return [[bool(c) for c in row] for row in qr.matrix]
+    except Exception:
+        pass
+    try:
+        import qrcode
+        q = qrcode.QRCode(error_correction=qrcode.constants.ERROR_CORRECT_L, border=0)
+        q.add_data(text)
+        q.make(fit=True)
+        return [[bool(c) for c in row] for row in q.get_matrix()]
+    except Exception:
+        return None
+
+
+def _local_qr_data_uri(text: str):
+    """SVG data: URI of a QR code for `text`, or None if no QR library exists."""
+    if text in _QR_DATA_URI_CACHE:
+        return _QR_DATA_URI_CACHE[text]
+    try:
+        mods = _qr_modules(text)
+        if not mods:
+            return None
+        n = len(mods)
+        border = 2
+        total = n + 2 * border
+        parts = []
+        for y, row in enumerate(mods):
+            x = 0
+            while x < n:
+                if row[x]:
+                    start = x
+                    while x < n and row[x]:
+                        x += 1
+                    parts.append(f"M{start + border} {y + border}h{x - start}v1h-{x - start}z")
+                else:
+                    x += 1
+        svg = (
+            f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {total} {total}" '
+            f'width="120" height="120" shape-rendering="crispEdges">'
+            f'<rect width="{total}" height="{total}" fill="#fff"/>'
+            f'<path fill="#000" d="{"".join(parts)}"/></svg>'
+        )
+        uri = "data:image/svg+xml;base64," + base64.b64encode(svg.encode("ascii")).decode("ascii")
+        if len(_QR_DATA_URI_CACHE) > 500:
+            _QR_DATA_URI_CACHE.clear()
+        _QR_DATA_URI_CACHE[text] = uri
+        return uri
+    except Exception:
+        return None
+
+
+def _inline_own_report_images(html_text: str, base_url: str) -> str:
+    """For PDF output only: embed this app's own letterhead/signature images as
+    data: URIs instead of letting WeasyPrint download them from our own public
+    URL (an extra network round trip back to ourselves that can time out or
+    fail). Works on every WeasyPrint version; any problem simply leaves the
+    HTML untouched."""
+    try:
+        prefix = str(base_url).rstrip("/")
+        for name in ("letterhead.png", "signature.png", "logo.png", "bg-lab.png"):
+            url = f"{prefix}/{name}"
+            if url in html_text:
+                fpath = os.path.join(BASE_DIR, name)
+                if os.path.isfile(fpath):
+                    with open(fpath, "rb") as fh:
+                        data_uri = "data:image/png;base64," + base64.b64encode(fh.read()).decode("ascii")
+                    html_text = html_text.replace(url, data_uri)
+    except Exception:
+        pass
+    return html_text
+
+
 def _report_pdf_response(patient_id: int, test_id: int, request: Request,
                          public: bool, fallback_url: str, public_report_layout: bool = False):
     """Render the existing report HTML to a PDF. The report builder stays the
@@ -11721,7 +12082,8 @@ def _report_pdf_response(patient_id: int, test_id: int, request: Request,
     else:
         return report_html
     try:
-        pdf_bytes = HTML(string=html_text, base_url=str(request.base_url)).write_pdf()
+        pdf_bytes = HTML(string=_inline_own_report_images(html_text, str(request.base_url)),
+                         base_url=str(request.base_url)).write_pdf()
     except Exception as exc:
         return HTMLResponse(content=f"<h3>Unable to generate PDF: {html.escape(str(exc))}</h3>", status_code=500)
 
@@ -13684,12 +14046,16 @@ def _report_html_impl(patient_id: int, test_id: int, request: Request,
         </div>
         """
 
-    barcode_url = f"https://barcode.tec-it.com/barcode.ashx?data={ref_no}&code=Code128&dpi=96&hidehrt=true"
+    # Barcode is drawn locally (no request to barcode.tec-it.com); the remote
+    # URL stays only as a fallback if the local encoder ever fails.
+    barcode_url = _code128b_data_uri(ref_no) or f"https://barcode.tec-it.com/barcode.ashx?data={ref_no}&code=Code128&dpi=96&hidehrt=true"
     if qr_token:
         # Dedicated, unauthenticated, read-only public page for this ONE report.
         download_url = str(request.base_url).rstrip("/") + f"/public-report/{qr_token}"
         qr_data = quote(download_url, safe="")
-        qr_url = f"https://api.qrserver.com/v1/create-qr-code/?size=120x120&data={qr_data}"
+        # Local QR (no external call); remote URL is only the fallback when no
+        # QR library (segno/qrcode) is installed on the server.
+        qr_url = _local_qr_data_uri(download_url) or f"https://api.qrserver.com/v1/create-qr-code/?size=120x120&data={qr_data}"
     else:
         # Fail closed: never fall back to a guessable /report-download/{id}/{id} link.
         qr_url = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
