@@ -700,6 +700,7 @@ DEFAULT_PRINT_SETTINGS = {
     "mlt_signature_font_size_px": 9,
     "mlt_details_font_size_px": 8,
     "show_printed_on": 1,
+    "show_patient_box": 1,
     "fia_margin_top_px": 0,
     "fia_margin_bottom_px": 0,
     "fia_margin_left_px": 0,
@@ -729,7 +730,7 @@ def get_print_settings() -> dict:
                    line_height, footer_gap_px, page_side_margin_mm, default_letterhead,
                    patient_box_font_size_px, patient_box_padding_px,
                    mlt_signature_font_size_px, mlt_details_font_size_px,
-                   show_printed_on,
+                   show_printed_on, show_patient_box,
                    fia_margin_top_px, fia_margin_bottom_px, fia_margin_left_px, fia_margin_right_px,
                    category_note_font_size,
                    sig_margin_top_px, sig_margin_bottom_px, sig_margin_left_px, sig_margin_right_px, sig_img_height_px
@@ -1248,6 +1249,7 @@ _SHELL_NAV = [
         ("billing", "Billing", "fa-cash-register", "/billing", "cashier_billing", None),
         ("entry", "Result Entry", "fa-file-pen", "/select-patient", None, None),
         ("cancel", "Cancel Bills", "fa-ban", "/patients-dashboard?tab=cancel_bills", None, "can_cancel_bills"),
+        ("billtests", "Bill & Test Management", "fa-list-check", "/bill-test-management", "manage_tests", None),
     ]),
     ("Analytics", [
         ("reports", "Reports & Analytics", "fa-chart-line", "/reports", "reports", "can_view_reports"),
@@ -1255,16 +1257,20 @@ _SHELL_NAV = [
         ("pricelist", "Test Price List", "fa-tags", "/reports?report_type=pricelist", "reports", "can_view_reports"),
         ("share", "Share Reports", "fa-share-nodes", "/share-reports", "share_reports", None),
         ("marketing", "WhatsApp Marketing", "fa-bullhorn", "/marketing", "share_reports", None),
+        ("outsource", "Outsourced Labs", "fa-truck-medical", "/outsource", "outsource", None),
     ]),
     ("Setup", [
         ("tests", "Manage Tests", "fa-gear", "/manage-tests", "manage_tests", None),
+        ("pricehistory", "Price History & Bulk Update", "fa-money-bill-transfer", "/manage-pricelist", "manage_tests", None),
         ("packages", "Test Packages", "fa-box-open", "/manage-packages", "manage_tests", None),
         ("doctors", "Manage Doctors", "fa-user-doctor", "/manage-doctors", "manage_doctors", None),
         ("centers", "Centers", "fa-hospital", "/manage-centers", "manage_centers", None),
         ("print", "Print Settings", "fa-sliders", "/print-settings", "print_settings", None),
+        ("lookups", "Manage Test Lookups", "fa-tags", "/manage-lookups", "manage_tests", None),
     ]),
     ("Admin", [
         ("users", "Manage Users", "fa-user-gear", "/manage-users", "manage_users", "can_manage_users"),
+        ("monitoring", "System Monitoring", "fa-shield-halved", "/maintenance/monitoring", "manage_users", "can_manage_users"),
     ]),
 ]
 
@@ -1279,10 +1285,15 @@ _SHELL_MATCH = [
     ("marketing", ("/marketing",)),
     ("packages", ("/manage-packages", "/edit-package")),
     ("tests", ("/manage-tests", "/edit-test-category", "/manage-ranges", "/edit-parameter", "/load-standard-templates")),
+    ("pricehistory", ("/manage-pricelist",)),
     ("doctors", ("/manage-doctors",)),
     ("centers", ("/manage-centers",)),
     ("print", ("/print-settings",)),
     ("users", ("/manage-users", "/edit-user")),
+    ("billtests", ("/bill-test-management",)),
+    ("outsource", ("/outsource",)),
+    ("lookups", ("/manage-lookups",)),
+    ("monitoring", ("/maintenance/monitoring",)),
     ("dashboard", ("/dashboard",)),
 ]
 
@@ -1783,9 +1794,24 @@ def wrap_page_in_shell(page_html: str, user: dict, path: str, query: str):
 
 @app.middleware("http")
 async def app_shell_middleware(request: Request, call_next):
-    # Added AFTER every other middleware, so it is the outermost one and sees
-    # the finished response of every page.
-    response = await call_next(request)
+    # Privacy-conscious activity monitoring: only request metadata/status is stored.
+    _monitor_started = time.perf_counter()
+    _monitor_request_id = uuid.uuid4().hex
+    try:
+        response = await call_next(request)
+    except Exception as _exc:
+        try:
+            _record_system_activity(request, _monitor_request_id, 500,
+                                    (time.perf_counter() - _monitor_started) * 1000,
+                                    error=_exc, traceback_text=traceback.format_exc())
+        except Exception:
+            pass
+        raise
+    try:
+        _record_system_activity(request, _monitor_request_id, response.status_code,
+                                (time.perf_counter() - _monitor_started) * 1000)
+    except Exception:
+        pass
     path = request.url.path
     if request.method != "GET" or response.status_code != 200:
         return response
@@ -2616,6 +2642,34 @@ def parse_optional_float(x: str):
 def init_db():
     conn = get_db_connection()
     cursor = conn.cursor()
+
+    # Privacy-conscious request monitoring; no form bodies or result values are stored.
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS system_activity_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            request_id TEXT,
+            occurred_at TEXT,
+            username TEXT,
+            role TEXT,
+            method TEXT,
+            path TEXT,
+            endpoint TEXT,
+            status_code INTEGER,
+            duration_ms REAL,
+            ip_address TEXT,
+            user_agent TEXT,
+            event_type TEXT,
+            error_type TEXT,
+            error_message TEXT,
+            traceback_text TEXT
+        )
+    """)
+    try:
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_system_activity_time ON system_activity_logs(occurred_at)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_system_activity_type ON system_activity_logs(event_type)")
+        conn.commit()
+    except Exception:
+        pass
     
     # 1. Results Table
     cursor.execute("""
@@ -2920,6 +2974,11 @@ def init_db():
         pass
     try:
         cursor.execute("ALTER TABLE system_print_settings ADD COLUMN show_printed_on INTEGER DEFAULT 1")
+        conn.commit()
+    except sqlite3.OperationalError:
+        pass
+    try:
+        cursor.execute("ALTER TABLE system_print_settings ADD COLUMN show_patient_box INTEGER DEFAULT 1")
         conn.commit()
     except sqlite3.OperationalError:
         pass
@@ -13067,6 +13126,10 @@ def print_settings_page(request: Request, saved: int = 0):
                         <label for="show_printed_on" style="margin:0; font-size:14px;">Show “Printed on” date/time on reports</label>
                     </div>
                     <div class="toggle-row">
+                        <input type="checkbox" id="show_patient_box" name="show_patient_box" value="1" {"checked" if s.get('show_patient_box', 1) else ""} style="width:18px; height:18px;">
+                        <label for="show_patient_box" style="margin:0; font-size:14px;">Show Patient Details Box on printed reports</label>
+                    </div>
+                    <div class="toggle-row">
                         <input type="checkbox" id="default_letterhead" name="default_letterhead" value="1" {"checked" if s['default_letterhead'] else ""} style="width:18px; height:18px;">
                         <label for="default_letterhead" style="margin:0; font-size:14px;">Show digital letterhead by default when opening a report</label>
                     </div>
@@ -13170,6 +13233,7 @@ async def print_settings_save(request: Request):
     page_side_margin_mm = int(_clamp(form_data.get("page_side_margin_mm"), 5, 30, DEFAULT_PRINT_SETTINGS["page_side_margin_mm"]))
     default_letterhead = 1 if form_data.get("default_letterhead") else 0
     show_printed_on = 1 if form_data.get("show_printed_on") else 0
+    show_patient_box = 1 if form_data.get("show_patient_box") else 0
     patient_box_font_size_px = int(_clamp(form_data.get("patient_box_font_size_px"), 7, 16, DEFAULT_PRINT_SETTINGS["patient_box_font_size_px"]))
     patient_box_padding_px = int(_clamp(form_data.get("patient_box_padding_px"), 0, 15, DEFAULT_PRINT_SETTINGS["patient_box_padding_px"]))
     mlt_signature_font_size_px = int(_clamp(form_data.get("mlt_signature_font_size_px"), 6, 20, DEFAULT_PRINT_SETTINGS["mlt_signature_font_size_px"]))
@@ -13191,7 +13255,7 @@ async def print_settings_save(request: Request):
         UPDATE system_print_settings
         SET row_padding_px = ?, base_font_size_px = ?, header_font_size_px = ?,
             line_height = ?, footer_gap_px = ?, page_side_margin_mm = ?,
-            default_letterhead = ?, show_printed_on = ?, patient_box_font_size_px = ?, patient_box_padding_px = ?,
+            default_letterhead = ?, show_printed_on = ?, show_patient_box = ?, patient_box_font_size_px = ?, patient_box_padding_px = ?,
             mlt_signature_font_size_px = ?, mlt_details_font_size_px = ?,
             fia_margin_top_px = ?, fia_margin_bottom_px = ?, fia_margin_left_px = ?, fia_margin_right_px = ?,
             category_note_font_size = ?,
@@ -13199,7 +13263,7 @@ async def print_settings_save(request: Request):
             updated_at = ?
         WHERE id = 1
     """, (row_padding_px, base_font_size_px, header_font_size_px, line_height,
-          footer_gap_px, page_side_margin_mm, default_letterhead, show_printed_on,
+          footer_gap_px, page_side_margin_mm, default_letterhead, show_printed_on, show_patient_box,
           patient_box_font_size_px, patient_box_padding_px,
           mlt_signature_font_size_px, mlt_details_font_size_px,
           fia_margin_top_px, fia_margin_bottom_px, fia_margin_left_px, fia_margin_right_px,
@@ -14130,6 +14194,7 @@ def _report_html_impl(patient_id: int, test_id: int, request: Request,
             .top-barcode-container img {{ height: 30px; width: 155px; object-fit: fill; display: block; margin-left: auto; }}
 
             .patient-box {{ border: 1px solid #333; border-radius: 3px; padding: 10px 15px; margin-bottom: 12px; background: rgba(255,255,255,0.9); }}
+            {" .patient-box { display: none !important; } " if not print_settings.get("show_patient_box", 1) else ""}
 
             /* Patient Details Box: table-layout AUTO (not fixed) so the
                browser/WeasyPrint's standard table layout algorithm sizes
@@ -15795,3 +15860,3393 @@ def marketing_campaigns(request: Request):
     except Exception:
         pass
     return JSONResponse({"ok": True, "campaigns": campaigns})
+
+import traceback
+import uuid
+
+# ===== SAFE ADDITIVE FEATURE MERGE FROM SYSTEM 1 =====
+_DEAD_SQL = {}
+
+COOKIE_IDLE_SECONDS = 30 * 60
+
+_SHELL_SKIN_CSS = """
+.ms-page{--sk-head:var(--primary);}
+[data-theme="dark"] .ms-page{--sk-head:#0d47a1;}
+html body.ms .ms-page table:not([class]){width:100%;border-collapse:collapse;}
+html body.ms .ms-page table:not([class]) thead th,
+html body.ms .ms-page table:not([class]) tr:first-child > th{background:var(--sk-head);color:#fff;padding:10px 14px;font-size:12px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;text-align:left;border:0;}
+html body.ms .ms-page table:not([class]) td{padding:10px 14px;border-bottom:1px solid #e5ecf6;}
+html body.ms .ms-page :is(input,select,textarea):not([class]):not([type=checkbox]):not([type=radio]):not([type=file]):not([type=color]):not([type=range]):not([type=hidden]){border:1px solid #cbd5e1;border-radius:6px;font-family:inherit;}
+html body.ms .ms-page :is(input,select,textarea):not([class]):focus{border-color:var(--primary);outline:none;box-shadow:0 0 0 2px rgba(25,118,210,.22);}
+html body.ms .ms-page button:not([class]){border-radius:6px;font-family:inherit;}
+"""
+
+REF_PREFIX = re.sub(r"[^A-Za-z0-9]", "", os.environ.get("REF_PREFIX", "KOL")).upper() or "KOL"
+
+_PHONE_SQL = "REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(COALESCE({c},''),' ',''),'-',''),'+',''),'(',''),')','')"
+
+_LOOKUP_KINDS = {"department": "Department", "specimen": "Specimen"}
+
+_LOOKUP_ALIASES = {"department": {"hematology": "Haematology"}, "specimen": {}}
+
+USER_ROLES = ["Owner", "MLT", "Phlebotomist"]
+
+PERMISSION_GROUPS = [
+    ("Patients & Results", "fa-user-injured", [
+        ("add_patient", "fa-user-plus", "Register new patients"),
+        ("can_edit_patients", "fa-user-pen", "Edit registered patient details"),
+        ("can_edit_results", "fa-file-pen", "Enter, edit and print test results"),
+        ("can_view_reports", "fa-file-medical", "View reports and analytics pages"),
+        ("share_reports", "fa-share-nodes", "Share reports and WhatsApp marketing"),
+    ]),
+    ("Billing", "fa-cash-register", [
+        ("cashier_billing", "fa-cash-register", "Take payments, discounts and refunds"),
+        ("can_cancel_bills", "fa-sliders", "Manage bills, tests and registrations"),
+    ]),
+    ("Analytics", "fa-chart-line", [
+        ("reports", "fa-chart-line", "Reports, sales &amp; finance, price list"),
+    ]),
+    ("Lab Setup", "fa-gear", [
+        ("add_test", "fa-vial", "Add new tests"),
+        ("manage_tests", "fa-gear", "Manage tests, ranges and packages"),
+        ("manage_doctors", "fa-user-doctor", "Manage referring doctors"),
+        ("manage_centers", "fa-hospital", "Manage collecting centers"),
+        ("outsource", "fa-truck-medical", "Out Lab: send tests out, receive reports, pay out labs"),
+        ("print_settings", "fa-sliders", "Change print layout settings"),
+    ]),
+    ("Administration", "fa-user-shield", [
+        ("manage_users", "fa-user-gear", "Add / edit / delete users, reset passwords"),
+        ("can_manage_users", "fa-user-gear", "Same as above (granular flag)"),
+    ]),
+]
+
+PERMISSION_PRESETS = {
+    "MLT": ["add_patient", "can_edit_patients", "can_edit_results", "can_view_reports", "share_reports"],
+    "Reception": ["add_patient", "can_edit_patients", "cashier_billing"],
+    "Cashier": ["cashier_billing", "add_patient"],
+}
+
+MIN_PASSWORD_LEN = 6
+
+USER_MESSAGES = {
+    "user_created": ("ok", "User created successfully."),
+    "user_updated": ("ok", "User access updated."),
+    "password_changed": ("ok", "Password changed. The user must sign in again with the new password."),
+    "user_deleted": ("ok", "User deleted."),
+    "reserved_username": ("err", "That username is reserved."),
+    "duplicate_user": ("err", "A user with that username already exists."),
+    "bad_username": ("err", "Username must be 3-40 characters: letters, numbers, dot, dash, underscore or @."),
+    "weak_password": ("err", f"Password must be at least {MIN_PASSWORD_LEN} characters."),
+    "password_mismatch": ("err", "The two passwords do not match."),
+    "bad_role": ("err", "Please choose a valid role."),
+    "missing_fields": ("err", "Username, password and role are all required."),
+    "user_not_found": ("err", "User not found."),
+    "cannot_delete_admin": ("err", "The primary administrator cannot be deleted."),
+    "cannot_delete_self": ("err", "You cannot delete the account you are signed in with."),
+    "self_lockout": ("err", "You cannot remove your own user-management access."),
+    "admin_protected": ("err", "The primary administrator account cannot be modified."),
+}
+
+_MU_CSS = r"""
+<style>
+.mu{--mu-primary:var(--primary,#0f4c81);--mu-card:var(--card,#fff);--mu-text:var(--text,#1b2559);--mu-muted:var(--muted,#64748b);--mu-border:var(--border,#dbe4f0);--mu-soft:var(--primary-soft,#eaf2fb);
+ max-width:1180px;margin:0 auto;padding:6px 4px 40px;color:var(--mu-text);font-family:'Segoe UI',system-ui,Arial,sans-serif;}
+.mu *{box-sizing:border-box;}
+.mu-banner{padding:11px 16px;border-radius:12px;margin-bottom:16px;font-weight:700;font-size:14px;box-shadow:0 6px 14px rgba(15,23,42,.1),inset 0 1px 0 rgba(255,255,255,.6);}
+.mu-banner.ok{background:linear-gradient(180deg,#dcfce7,#bbf7d0);color:#166534;}
+.mu-banner.err{background:linear-gradient(180deg,#fee2e2,#fecaca);color:#991b1b;}
+.mu-top{display:flex;gap:14px;flex-wrap:wrap;align-items:stretch;margin-bottom:20px;perspective:1200px;}
+.mu-stat{flex:1;min-width:150px;padding:14px 18px;border-radius:16px;background:linear-gradient(160deg,var(--mu-card),var(--mu-soft));border:1px solid var(--mu-border);border-bottom:5px solid rgba(15,76,129,.25);
+ box-shadow:0 16px 26px -14px rgba(15,61,110,.35),inset 0 1px 0 rgba(255,255,255,.7);transform:rotateX(3deg);transition:.2s;}
+.mu-stat:hover{transform:rotateX(0) translateY(-4px);}
+.mu-stat b{display:block;font-size:28px;font-weight:800;color:var(--mu-primary);}
+.mu-stat span{font-size:12px;font-weight:700;color:var(--mu-muted);text-transform:uppercase;letter-spacing:.5px;}
+.mu-tools{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:16px;}
+.mu-search{flex:1;min-width:220px;height:44px;padding:0 14px 0 40px;border-radius:12px;border:1px solid var(--mu-border);background:var(--mu-card) url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 24 24' fill='none' stroke='%2394a3b8' stroke-width='2.4' stroke-linecap='round'><circle cx='11' cy='11' r='7'/><path d='m20 20-3.5-3.5'/></svg>") no-repeat 13px center;
+ color:var(--mu-text);font-size:14px;box-shadow:inset 0 2px 4px rgba(15,23,42,.08);outline:none;font-family:inherit;}
+.mu-search:focus{border-color:var(--mu-primary);box-shadow:inset 0 2px 4px rgba(15,23,42,.06),0 0 0 3px rgba(15,76,129,.15);}
+.mu-btn{display:inline-flex;align-items:center;gap:8px;border:0;border-radius:12px;padding:11px 20px;font-weight:800;font-size:14px;cursor:pointer;color:#fff;text-decoration:none;font-family:inherit;
+ background:linear-gradient(180deg,#2f80ed,#0f4c81);box-shadow:0 4px 0 #0a3560,0 8px 14px rgba(15,76,129,.3);transition:.1s;}
+.mu-btn:active{transform:translateY(4px);box-shadow:0 0 0 #0a3560;}
+.mu-btn.green{background:linear-gradient(180deg,#22c55e,#15803d);box-shadow:0 4px 0 #0f5c2c,0 8px 14px rgba(22,163,74,.3);}
+.mu-btn.gray{background:linear-gradient(180deg,#f8fafc,#e2e8f0);color:#334155;box-shadow:0 4px 0 #b6c2d4,0 8px 12px rgba(15,23,42,.1);}
+.mu-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:20px;perspective:1400px;margin-bottom:30px;}
+.mu-user{background:linear-gradient(160deg,var(--mu-card),var(--mu-soft));border-radius:18px;border:1px solid var(--mu-border);border-bottom:6px solid rgba(15,76,129,.22);padding:16px;
+ box-shadow:0 20px 30px -14px rgba(15,61,110,.32),0 4px 8px rgba(15,23,42,.05),inset 0 1px 0 rgba(255,255,255,.7);transform:rotateX(2deg);transform-origin:50% 100%;transition:transform .2s,box-shadow .2s;}
+.mu-user:hover{transform:rotateX(0) translateY(-6px);box-shadow:0 28px 38px -16px rgba(15,61,110,.4),inset 0 1px 0 rgba(255,255,255,.7);}
+.mu-uh{display:flex;align-items:center;gap:12px;margin-bottom:12px;}
+.mu-av{width:48px;height:48px;border-radius:14px;display:flex;align-items:center;justify-content:center;color:#fff;font-weight:800;font-size:20px;flex:none;
+ box-shadow:0 5px 10px rgba(0,0,0,.25),inset 0 2px 0 rgba(255,255,255,.35);text-shadow:0 1px 2px rgba(0,0,0,.3);}
+.mu-un{font-weight:800;font-size:16px;word-break:break-word;}
+.mu-id{font-size:11.5px;color:var(--mu-muted);}
+.mu-role{margin-left:auto;font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.5px;padding:5px 10px;border-radius:99px;background:var(--mu-soft);color:var(--mu-primary);border:1px solid var(--mu-border);}
+.mu-role.owner{background:linear-gradient(180deg,#fef3c7,#fde68a);color:#92400e;border-color:#fcd34d;}
+.mu-chips{display:flex;flex-wrap:wrap;gap:5px;min-height:30px;margin-bottom:14px;}
+.mu-chip{font-size:11px;font-weight:700;padding:3px 9px;border-radius:99px;background:rgba(15,76,129,.1);color:var(--mu-primary);}
+.mu-chip.more{background:#e2e8f0;color:#475569;}
+.mu-chip.none{background:#fee2e2;color:#991b1b;}
+.mu-act{display:flex;gap:8px;flex-wrap:wrap;}
+.mu-act a,.mu-act button{flex:1;min-width:84px;text-align:center;border:0;border-radius:10px;padding:9px 10px;font-weight:800;font-size:12.5px;cursor:pointer;text-decoration:none;font-family:inherit;display:inline-flex;align-items:center;justify-content:center;gap:6px;transition:.1s;}
+.mu-act .e{background:linear-gradient(180deg,#eff6ff,#dbeafe);color:#1d4ed8;box-shadow:0 3px 0 #b3c9ee;}
+.mu-act .p{background:linear-gradient(180deg,#fffbeb,#fef3c7);color:#b45309;box-shadow:0 3px 0 #e8d08a;}
+.mu-act .d{background:linear-gradient(180deg,#fef2f2,#fee2e2);color:#b91c1c;box-shadow:0 3px 0 #efb4b4;}
+.mu-act a:active,.mu-act button:active{transform:translateY(3px);box-shadow:none;}
+.mu-act form{flex:1;margin:0;display:flex;}
+.mu-act form button{width:100%;}
+.mu-empty{padding:34px;text-align:center;color:var(--mu-muted);border:2px dashed var(--mu-border);border-radius:16px;grid-column:1/-1;}
+.mu-card{background:linear-gradient(160deg,var(--mu-card),var(--mu-soft));border-radius:20px;border:1px solid var(--mu-border);border-bottom:6px solid rgba(15,76,129,.22);padding:22px;margin-bottom:24px;
+ box-shadow:0 22px 34px -16px rgba(15,61,110,.35),inset 0 1px 0 rgba(255,255,255,.7);}
+.mu-card h3{margin:0 0 16px;font-size:18px;display:flex;align-items:center;gap:10px;color:var(--mu-primary);}
+.mu-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:16px;margin-bottom:16px;}
+.mu-f > label{display:block;font-size:12px;font-weight:800;text-transform:uppercase;letter-spacing:.4px;color:var(--mu-text);margin-bottom:6px;}
+.mu-in{width:100%;height:46px;padding:0 14px;border:1px solid var(--mu-border);border-radius:12px;font-size:14.5px;background:var(--mu-card);color:var(--mu-text);
+ box-shadow:inset 0 2px 4px rgba(15,23,42,.08);outline:none;font-family:inherit;}
+.mu-in:focus{border-color:var(--mu-primary);box-shadow:inset 0 2px 4px rgba(15,23,42,.06),0 0 0 3px rgba(15,76,129,.15);}
+.mu-pw{position:relative;display:flex;gap:8px;}
+.mu-pw .mu-in{padding-right:44px;}
+.mu-eye{position:absolute;right:8px;top:7px;width:32px;height:32px;border:0;background:transparent;color:#94a3b8;cursor:pointer;border-radius:8px;}
+.mu-eye:hover{color:var(--mu-primary);background:var(--mu-soft);}
+.mu-gen{flex:none;height:46px;border:0;border-radius:12px;padding:0 14px;font-weight:800;cursor:pointer;background:linear-gradient(180deg,#f8fafc,#e2e8f0);color:#334155;box-shadow:0 3px 0 #b6c2d4;font-family:inherit;}
+.mu-meter{height:6px;border-radius:99px;background:#e2e8f0;margin-top:7px;overflow:hidden;}
+.mu-meter i{display:block;height:100%;width:0;border-radius:99px;transition:.2s;}
+.mu-hint{font-size:11.5px;color:var(--mu-muted);margin-top:5px;}
+.perm-picker{border:1px solid var(--mu-border);border-radius:16px;padding:14px;background:rgba(255,255,255,.35);box-shadow:inset 0 2px 6px rgba(15,23,42,.06);}
+.pp-tools{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px;}
+.pp-lab{font-size:12px;font-weight:800;color:var(--mu-muted);}
+.pp-btn{border:0;border-radius:9px;padding:7px 12px;font-weight:800;font-size:12px;cursor:pointer;color:#0f3d6e;font-family:inherit;background:linear-gradient(180deg,#fff,#e2e8f0);box-shadow:0 3px 0 #b6c2d4;}
+.pp-btn:active{transform:translateY(3px);box-shadow:none;}
+.pp-btn.all{color:#166534;} .pp-btn.clr{color:#b91c1c;}
+.pp-count{margin-left:auto;font-size:12.5px;color:var(--mu-muted);} .pp-count b{color:var(--mu-primary);font-size:15px;}
+.pp-owner{display:none;padding:9px 12px;border-radius:10px;background:#fef3c7;color:#92400e;font-weight:700;font-size:12.5px;margin-bottom:12px;}
+.perm-picker.owner .pp-owner{display:block;}
+.perm-picker.owner .pp-group{opacity:.45;}
+.pp-group{margin-bottom:14px;}
+.pp-gh{display:flex;justify-content:space-between;align-items:center;font-size:12px;font-weight:800;text-transform:uppercase;letter-spacing:.5px;color:var(--mu-primary);margin-bottom:8px;padding-bottom:4px;border-bottom:1px solid var(--mu-border);}
+.pp-link{border:0;background:transparent;color:#2563eb;font-weight:800;font-size:12px;cursor:pointer;text-decoration:underline;font-family:inherit;}
+.pp-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:10px;}
+.pp-item{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:13px;cursor:pointer;background:linear-gradient(180deg,var(--mu-card),#f1f5f9);border:1px solid var(--mu-border);border-bottom:4px solid #cbd5e1;
+ box-shadow:0 6px 10px -6px rgba(15,23,42,.25);transition:transform .12s,box-shadow .12s,border-color .12s;user-select:none;}
+.pp-item:hover{transform:translateY(-2px);box-shadow:0 10px 14px -8px rgba(15,23,42,.35);}
+.pp-item input{display:none;}
+.pp-ic{width:34px;height:34px;border-radius:10px;display:flex;align-items:center;justify-content:center;background:#e2e8f0;color:#64748b;flex:none;font-size:14px;box-shadow:inset 0 -2px 0 rgba(0,0,0,.08);}
+.pp-tx{flex:1;min-width:0;} .pp-tx b{display:block;font-size:13px;} .pp-tx small{display:block;font-size:11px;color:var(--mu-muted);line-height:1.3;}
+.pp-tick{width:24px;height:24px;border-radius:50%;border:2px solid #cbd5e1;display:flex;align-items:center;justify-content:center;font-size:11px;color:transparent;background:#fff;flex:none;}
+.pp-item.on{background:linear-gradient(180deg,#ecfdf5,#d1fae5);border-color:#6ee7b7;border-bottom-color:#34d399;}
+.pp-item.on .pp-ic{background:linear-gradient(180deg,#34d399,#059669);color:#fff;}
+.pp-item.on .pp-tick{background:#16a34a;border-color:#16a34a;color:#fff;}
+.mu-modal{position:fixed;inset:0;z-index:9999;display:none;align-items:center;justify-content:center;background:rgba(15,23,42,.55);backdrop-filter:blur(3px);padding:16px;}
+.mu-modal.show{display:flex;}
+.mu-mbox{width:100%;max-width:440px;border-radius:20px;background:var(--mu-card);padding:22px;border-bottom:6px solid rgba(15,76,129,.3);box-shadow:0 30px 60px rgba(0,0,0,.4);animation:muIn .2s ease-out;}
+@keyframes muIn{from{opacity:0;transform:translateY(12px) scale(.97);}to{opacity:1;transform:none;}}
+.mu-mbox h3{margin:0 0 4px;color:var(--mu-primary);} .mu-mbox p{margin:0 0 14px;font-size:13px;color:var(--mu-muted);}
+.mu-mf{display:flex;gap:10px;justify-content:flex-end;margin-top:16px;}
+.mu-err{color:#b91c1c;font-size:12.5px;font-weight:700;min-height:18px;margin-top:6px;}
+/* ---- standard flat look (overrides the older 3D styling) ---- */
+.mu{padding:2px 0 24px;}
+.mu-banner{border-radius:8px;padding:8px 12px;margin-bottom:12px;font-size:13px;box-shadow:none;}
+.mu-banner.ok{background:#e8f5e9;border:1px solid #bbf7d0;} .mu-banner.err{background:#fef2f2;border:1px solid #fecaca;}
+.mu-top{gap:8px;margin-bottom:12px;perspective:none;}
+.mu-stat{flex:none;min-width:0;display:flex;align-items:baseline;gap:8px;padding:6px 14px;border-radius:8px;background:var(--mu-soft);border:1px solid transparent;box-shadow:none;transform:none !important;}
+.mu-stat b{display:inline;font-size:17px;} .mu-stat span{font-size:11px;}
+.mu-tools{gap:8px;margin-bottom:12px;}
+.mu-search{height:36px;border-radius:8px;box-shadow:none;font-size:13px;}
+.mu-search:focus{box-shadow:0 0 0 3px var(--mu-soft);}
+.mu-btn,.mu-btn.green,.mu-btn.gray{height:36px;border-radius:8px;padding:0 16px;font-size:13px;font-weight:700;box-shadow:none;background:var(--mu-primary);color:#fff;transition:filter .12s;}
+.mu-btn:hover{filter:brightness(1.1);} .mu-btn:active{transform:none;box-shadow:none;}
+.mu-btn.green{background:#16a34a;}
+.mu-btn.gray{background:var(--mu-card);color:var(--mu-text);border:1px solid var(--mu-border);}
+.mu-btn.gray:hover{background:var(--mu-soft);filter:none;}
+.mu-grid{display:block;perspective:none;margin-bottom:16px;}
+.mu-tw{background:var(--mu-card);border:1px solid var(--mu-border);border-radius:12px;box-shadow:0 2px 10px rgba(13,71,161,.06);overflow:hidden;}
+.mu-table{width:100%;border-collapse:collapse;font-size:13px;}
+.mu-table th{background:var(--mu-primary);color:#fff;text-align:left;padding:8px 12px;font-size:12px;font-weight:700;}
+.mu-table td{padding:8px 12px;border-bottom:1px solid var(--mu-border);vertical-align:middle;}
+.mu-table tbody tr:hover td{background:var(--mu-soft);}
+.mu-table tr:last-child td{border-bottom:0;}
+.mu-cell{display:flex;align-items:center;gap:10px;}
+.mu-av{width:32px;height:32px;border-radius:50%;font-size:14px;box-shadow:none;text-shadow:none;}
+.mu-un{font-size:14px;} .mu-id{font-size:11px;}
+.mu-role{margin-left:0;font-size:10.5px;padding:3px 9px;}
+.mu-role.owner{background:#fef3c7;}
+.mu-chips{min-height:0;margin:0;gap:4px;} .mu-chip{font-size:10.5px;padding:2px 8px;}
+.mu-table .mu-act{flex-wrap:nowrap;gap:6px;justify-content:flex-end;}
+.mu-act a,.mu-act button{flex:none;min-width:0;height:28px;padding:0 10px;border-radius:7px;font-size:12px;font-weight:700;display:inline-flex;align-items:center;gap:5px;box-shadow:none !important;border:1px solid var(--mu-border);}
+.mu-act .e{background:var(--mu-card);color:var(--mu-primary);} .mu-act .e:hover,.mu-act .p:hover{background:var(--mu-soft);}
+.mu-act .p{background:var(--mu-card);color:#b45309;}
+.mu-act .d{background:var(--mu-card);color:#b91c1c;border-color:#fecaca;} .mu-act .d:hover{background:#fef2f2;}
+.mu-act form{flex:none;} .mu-act form button{width:auto;}
+.mu-empty{border-radius:12px;padding:22px;}
+.mu-card{border-radius:12px;border-bottom:1px solid var(--mu-border);padding:14px 16px;margin-bottom:14px;box-shadow:0 2px 10px rgba(13,71,161,.06);background:var(--mu-card);}
+.mu-card h3{font-size:15px;margin-bottom:10px;}
+.mu-row{gap:10px 12px;margin-bottom:10px;}
+.mu-f > label{font-size:11.5px;margin-bottom:3px;}
+.mu-in{height:34px;border-radius:8px;font-size:13px;padding:0 10px;box-shadow:none;}
+.mu-in:focus{box-shadow:0 0 0 3px var(--mu-soft);}
+.mu-pw .mu-in{padding-right:40px;} .mu-eye{top:3px;right:5px;width:28px;height:28px;}
+.mu-gen{height:34px;border-radius:8px;box-shadow:none;background:var(--mu-card);border:1px solid var(--mu-border);color:var(--mu-text);font-size:12px;}
+.perm-picker{border-radius:10px;padding:10px;background:transparent;box-shadow:none;}
+.pp-tools{gap:6px;margin-bottom:8px;}
+.pp-btn{height:28px;padding:0 10px;border-radius:7px;font-size:11.5px;box-shadow:none;background:var(--mu-card);border:1px solid var(--mu-border);}
+.pp-btn:hover{background:var(--mu-soft);} .pp-btn:active{transform:none;}
+.pp-group{margin-bottom:8px;}
+.pp-grid{grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:6px;}
+.pp-item{padding:6px 9px;border-radius:8px;gap:8px;box-shadow:none;background:var(--mu-card);}
+.pp-item:hover{transform:none;box-shadow:none;border-color:var(--mu-primary);}
+.pp-ic{width:26px;height:26px;border-radius:7px;font-size:12px;box-shadow:none;}
+.pp-tx b{font-size:12.5px;} .pp-tx small{font-size:10.5px;}
+.pp-tick{width:18px;height:18px;font-size:9px;}
+.pp-item.on{background:#ecfdf5;border-color:#6ee7b7;}
+.pp-item.on .pp-ic{background:#16a34a;}
+.mu-mbox{border-radius:12px;border-bottom:1px solid var(--mu-border);padding:18px;}
+.mu-table tr.mu-user{background:none;border:0;box-shadow:none;transform:none !important;padding:0;border-radius:0;}
+.mu-user:hover{transform:none;box-shadow:none;}
+.pp-item{border:1px solid var(--mu-border) !important;} .pp-item.on{border-color:#6ee7b7 !important;}
+.pp-item:hover{border-color:var(--mu-primary) !important;}
+@media(max-width:760px){.mu-table .hide-sm{display:none;} .mu-table .mu-act{flex-wrap:wrap;}}
+</style>
+"""
+
+_MU_JS = r"""
+<script>
+(function(){
+ function $(s,r){return (r||document).querySelector(s);} function $$(s,r){return Array.prototype.slice.call((r||document).querySelectorAll(s));}
+ $$('.perm-picker').forEach(function(pk){
+  var boxes=$$('input[type=checkbox]',pk), cnt=$('[data-count]',pk);
+  function sync(){var n=0;boxes.forEach(function(b){b.closest('.pp-item').classList.toggle('on',b.checked);if(b.checked)n++;});cnt.textContent=n;}
+  pk.addEventListener('change',sync);
+  $$('[data-preset]',pk).forEach(function(b){b.onclick=function(){var set=b.getAttribute('data-preset').split(',');boxes.forEach(function(c){c.checked=set.indexOf(c.value)>-1;});sync();};});
+  var all=$('[data-all]',pk); if(all) all.onclick=function(){boxes.forEach(function(c){c.checked=true;});sync();};
+  var clr=$('[data-clear]',pk); if(clr) clr.onclick=function(){boxes.forEach(function(c){c.checked=false;});sync();};
+  $$('[data-group-all]',pk).forEach(function(b){b.onclick=function(){var g=$$('input[type=checkbox]',b.closest('.pp-group'));var allOn=g.every(function(c){return c.checked;});g.forEach(function(c){c.checked=!allOn;});sync();};});
+  var rs=document.getElementById(pk.getAttribute('data-role-select'));
+  function role(){pk.classList.toggle('owner',!!rs&&rs.value==='Owner');}
+  if(rs){rs.addEventListener('change',role);role();}
+  sync();
+ });
+ function score(v){var s=0;if(v.length>=6)s++;if(v.length>=10)s++;if(/[A-Z]/.test(v)&&/[a-z]/.test(v))s++;if(/\d/.test(v))s++;if(/[^A-Za-z0-9]/.test(v))s++;return s;}
+ $$('[data-pw]').forEach(function(inp){
+  var m=inp.parentNode.parentNode.querySelector('.mu-meter i');
+  inp.addEventListener('input',function(){if(!m)return;var s=score(inp.value);m.style.width=(s*20)+'%';m.style.background=['#ef4444','#ef4444','#f59e0b','#eab308','#22c55e','#16a34a'][s];});
+ });
+ $$('.mu-eye').forEach(function(b){b.onclick=function(){var i=b.parentNode.querySelector('input');i.type=i.type==='password'?'text':'password';b.firstElementChild.className='fa-regular '+(i.type==='password'?'fa-eye':'fa-eye-slash');};});
+ $$('.mu-gen').forEach(function(b){b.onclick=function(){
+  var ch='ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789@#$%',a=new Uint32Array(12),o='';(window.crypto||window.msCrypto).getRandomValues(a);
+  for(var i=0;i<a.length;i++)o+=ch[a[i]%ch.length];
+  var f=b.closest('form');$$('input[data-pw]',f).forEach(function(i){i.value=o;i.type='text';i.dispatchEvent(new Event('input'));});
+ };});
+ var q=$('#muSearch');
+ if(q) q.addEventListener('input',function(){var t=q.value.toLowerCase();$$('.mu-user').forEach(function(c){c.style.display=c.getAttribute('data-search').indexOf(t)>-1?'':'none';});});
+ var modal=$('#muPwModal');
+ window.muPw=function(id,name){var f=$('#muPwForm');f.action='/change-user-password/'+id;$('#muPwName').textContent=name;f.reset();$('#muPwErr').textContent='';$('.mu-meter i',f).style.width='0';modal.classList.add('show');setTimeout(function(){$('input[name=new_password]',f).focus();},50);};
+ window.muClose=function(){modal.classList.remove('show');};
+ if(modal){modal.addEventListener('click',function(e){if(e.target===modal)muClose();});document.addEventListener('keydown',function(e){if(e.key==='Escape')muClose();});}
+ $$('form[data-pwcheck]').forEach(function(f){f.addEventListener('submit',function(e){
+  var a=$('input[name=new_password]',f),b=$('input[name=confirm_password]',f),er=$('.mu-err',f);
+  var msg='';if(a.value.length<__MINLEN__)msg='Password must be at least __MINLEN__ characters.';else if(a.value!==b.value)msg='The two passwords do not match.';
+  if(msg){e.preventDefault();if(er)er.textContent=msg;else alert(msg);}
+ });});
+})();
+</script>
+""".replace("__MINLEN__", str(MIN_PASSWORD_LEN))
+
+_AVATAR_COLORS = ["#2563eb", "#7c3aed", "#db2777", "#ea580c", "#059669", "#0891b2", "#4f46e5", "#be123c"]
+
+_PRICELIST_TEMPLATE = r"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Lab System - Test Price List</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+<style>
+.pl{--p:var(--primary,#0f4c81);--plc:var(--card,#fff);--tx:var(--text,#1e293b);--mu:var(--muted,#64748b);--bd:var(--border,#dbe4f0);--soft:var(--primary-soft,#eaf2fb);
+ max-width:1250px;margin:0 auto;padding:4px 4px 50px;color:var(--tx);font-family:'Segoe UI',system-ui,Arial,sans-serif;}
+.pl *{box-sizing:border-box;}
+.pl-tools{background:linear-gradient(160deg,var(--plc),var(--soft));border:1px solid var(--bd);border-bottom:5px solid rgba(15,76,129,.22);border-radius:18px;padding:16px;margin-bottom:16px;
+ box-shadow:0 18px 28px -14px rgba(15,61,110,.3),inset 0 1px 0 rgba(255,255,255,.7);}
+.pl-row{display:flex;flex-wrap:wrap;gap:10px;align-items:center;}
+.pl-row+.pl-row{margin-top:12px;padding-top:12px;border-top:1px dashed var(--bd);}
+.pl-in,.pl-sel{height:40px;border:1px solid var(--bd);border-radius:11px;padding:0 12px;font-size:14px;background:var(--plc);color:var(--tx);outline:none;font-family:inherit;box-shadow:inset 0 2px 4px rgba(15,23,42,.07);}
+.pl-in:focus,.pl-sel:focus{border-color:var(--p);box-shadow:0 0 0 3px rgba(15,76,129,.15);}
+.pl-search{flex:1;min-width:220px;}
+.pl-btn{height:40px;border:0;border-radius:11px;padding:0 16px;font-weight:800;font-size:13.5px;cursor:pointer;color:#fff;font-family:inherit;display:inline-flex;align-items:center;gap:7px;
+ background:linear-gradient(180deg,#2f80ed,#0f4c81);box-shadow:0 4px 0 #0a3560,0 7px 12px rgba(15,76,129,.28);transition:.1s;}
+.pl-btn:active{transform:translateY(4px);box-shadow:0 0 0 #0a3560;}
+.pl-btn.green{background:linear-gradient(180deg,#22c55e,#15803d);box-shadow:0 4px 0 #0f5c2c,0 7px 12px rgba(22,163,74,.28);}
+.pl-btn.gray{background:linear-gradient(180deg,#f8fafc,#e2e8f0);color:#334155;box-shadow:0 4px 0 #b6c2d4,0 7px 10px rgba(15,23,42,.1);}
+.pl-btn.amber{background:linear-gradient(180deg,#fbbf24,#d97706);box-shadow:0 4px 0 #92400e,0 7px 12px rgba(217,119,6,.3);}
+.pl-btn:disabled{opacity:.5;cursor:not-allowed;}
+.pl-chk{display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:700;color:var(--tx);cursor:pointer;user-select:none;}
+.pl-lab{font-size:11.5px;font-weight:800;text-transform:uppercase;letter-spacing:.4px;color:var(--mu);}
+.pl-stats{display:flex;gap:10px;flex-wrap:wrap;margin-left:auto;}
+.pl-pill{background:var(--plc);border:1px solid var(--bd);border-radius:99px;padding:5px 12px;font-size:12px;font-weight:800;color:var(--mu);box-shadow:0 2px 0 var(--bd);}
+.pl-pill b{color:var(--p);} .pl-pill.warn b{color:#d97706;} .pl-pill.chg b{color:#dc2626;}
+.pl-note{font-size:12px;color:var(--mu);margin-top:10px;}
+.pl-sheet{background:var(--plc);border:1px solid var(--bd);border-radius:18px;padding:22px;box-shadow:0 18px 28px -16px rgba(15,61,110,.3);}
+.pl-head{display:flex;justify-content:space-between;align-items:flex-end;border-bottom:2px solid var(--p);padding-bottom:10px;margin-bottom:14px;}
+.pl-head h2{margin:0;font-size:22px;color:var(--p);letter-spacing:.3px;} .pl-head small{color:var(--mu);font-weight:700;}
+.pl-head .lab{font-weight:800;color:var(--tx);text-align:right;}
+.pl-cols{display:grid;gap:22px;align-items:start;} .pl-cols.two{grid-template-columns:1fr 1fr;}
+table.plt{width:100%;border-collapse:collapse;font-size:var(--fs,13.5px);}
+.plt th{text-align:left;padding:8px 8px;font-size:.85em;text-transform:uppercase;letter-spacing:.4px;color:var(--mu);border-bottom:2px solid var(--bd);background:var(--soft);position:sticky;top:0;}
+.plt td{padding:6px 8px;border-bottom:1px solid var(--bd);vertical-align:middle;}
+.plt td.n{color:var(--mu);width:38px;} .plt td.c{font-weight:800;color:var(--p);white-space:nowrap;} .plt td.nm{font-weight:700;}
+.plt th.pr,.plt td.pr{text-align:right;white-space:nowrap;width:150px;}
+.plt tr.g td{background:linear-gradient(90deg,var(--soft),transparent);font-weight:800;color:var(--p);text-transform:uppercase;font-size:.85em;letter-spacing:.5px;padding:8px;border-bottom:1px solid var(--p);}
+.plt tr.unset td.pr .pin{border-color:#f59e0b;background:#fffbeb;}
+.plt tr.chg td.pr .pin{border-color:#dc2626;background:#fef2f2;font-weight:800;}
+.pin{width:120px;height:32px;text-align:right;border:1px solid var(--bd);border-radius:8px;padding:0 8px;font-size:1em;font-weight:700;background:var(--plc);color:var(--tx);outline:none;font-family:inherit;box-shadow:inset 0 2px 3px rgba(15,23,42,.08);}
+.pin:focus{border-color:var(--p);box-shadow:0 0 0 3px rgba(15,76,129,.15);}
+.pin[readonly]{background:transparent;border-color:transparent;box-shadow:none;}
+.pv{display:none;}
+.pl-empty{padding:30px;text-align:center;color:var(--mu);}
+.pl-toast{position:fixed;right:20px;bottom:20px;z-index:99999;padding:12px 18px;border-radius:12px;font-weight:800;color:#fff;box-shadow:0 12px 26px rgba(0,0,0,.3);display:none;max-width:360px;}
+.pl-toast.ok{background:linear-gradient(180deg,#22c55e,#15803d);} .pl-toast.err{background:linear-gradient(180deg,#ef4444,#b91c1c);}
+/* ---- standard flat look (overrides the older 3D styling) ---- */
+.pl-tools{background:var(--plc);border:1px solid var(--bd);border-radius:12px;padding:12px 14px;margin-bottom:12px;box-shadow:0 2px 10px rgba(13,71,161,.06);}
+.pl-row{gap:8px;}
+.pl-row+.pl-row{margin-top:10px;padding-top:10px;border-top:1px solid var(--bd);}
+.pl-in,.pl-sel{height:34px;border-radius:8px;padding:0 10px;font-size:13px;box-shadow:none;}
+.pl-in:focus,.pl-sel:focus{box-shadow:0 0 0 3px var(--soft);}
+.pl-btn,.pl-btn.green,.pl-btn.gray,.pl-btn.amber{height:34px;border-radius:8px;padding:0 14px;font-size:13px;font-weight:700;box-shadow:none;background:var(--p);color:#fff;transition:filter .12s;}
+.pl-btn:hover{filter:brightness(1.1);} .pl-btn:active{transform:none;box-shadow:none;}
+.pl-btn.green{background:#16a34a;}
+.pl-btn.gray{background:var(--plc);color:var(--tx);border:1px solid var(--bd);}
+.pl-btn.gray:hover{background:var(--soft);filter:none;}
+.pl-btn.amber{background:#d97706;}
+.pl-lab{font-size:11px;min-width:92px;}
+.pl-pill{border-radius:8px;padding:4px 10px;font-size:12px;box-shadow:none;background:var(--soft);border-color:transparent;}
+.pl-note{margin-top:8px;font-size:11.5px;}
+.pl-sheet{border-radius:12px;padding:16px 18px;box-shadow:0 2px 10px rgba(13,71,161,.06);}
+.pl-head{padding-bottom:8px;margin-bottom:10px;}
+.pl-head h2{font-size:18px;}
+.plt th{padding:7px 8px;background:var(--p);color:#fff;border-bottom:0;font-size:.8em;}
+.plt td{padding:4px 8px;}
+.plt tbody tr:not(.g):hover td{background:var(--soft);}
+.plt tr.g td{background:var(--soft);border-bottom:1px solid var(--bd);padding:6px 8px;}
+.pin{height:28px;width:110px;border-radius:6px;box-shadow:none;}
+.pin:focus{box-shadow:0 0 0 3px var(--soft);}
+.pl-fs-s{--fs:12px;} .pl-fs-m{--fs:13.5px;} .pl-fs-l{--fs:15.5px;}
+@media(max-width:900px){.pl-cols.two{grid-template-columns:1fr;} .pl-stats{margin-left:0;}}
+@page{size:A4;margin:12mm;}
+@media print{
+ .ms-page-titlebar,.no-print,.pl-tools,.pl-toast{display:none !important;}
+ .pl{max-width:none;padding:0;} .pl-sheet{border:0;box-shadow:none;padding:0;border-radius:0;}
+ .pin{display:none !important;} .pv{display:inline !important;font-weight:700;}
+ .plt th{position:static;background:#eee !important;color:#000;-webkit-print-color-adjust:exact;print-color-adjust:exact;}
+ .plt td{border-bottom:.5px solid #999;color:#000;padding:3px 6px;} .plt tr{page-break-inside:avoid;break-inside:avoid;}
+ .plt thead{display:table-header-group;}
+ .plt tr.g td{background:#f3f3f3 !important;color:#000;border-bottom:1px solid #000;-webkit-print-color-adjust:exact;print-color-adjust:exact;}
+ .plt td.c{color:#000;} .pl-head h2{color:#000;} .pl-head{border-bottom:2px solid #000;}
+ .plt tr.unset .pv{color:#999;}
+}
+</style></head><body>
+<div class="pl" id="pl">
+ <div class="pl-tools no-print">
+  <div class="pl-row">
+   <input id="q" class="pl-in pl-search" type="search" placeholder="Search test name or code..." autocomplete="off">
+   <select id="dept" class="pl-sel"><option value="">All departments</option></select>
+   <label class="pl-chk"><input type="checkbox" id="onlyUnset"> Only without price</label>
+   <div class="pl-stats">
+    <span class="pl-pill">Tests <b id="sTotal">0</b></span>
+    <span class="pl-pill">Showing <b id="sShow">0</b></span>
+    <span class="pl-pill warn">No price <b id="sUnset">0</b></span>
+    <span class="pl-pill chg">Changed <b id="sChg">0</b></span>
+   </div>
+  </div>
+  <div class="pl-row" id="editRow">
+   <span class="pl-lab">Bulk adjust (shown tests):</span>
+   <select id="bOp" class="pl-sel"><option value="inc">Increase</option><option value="dec">Decrease</option></select>
+   <input id="bVal" class="pl-in" type="number" min="0" step="0.01" placeholder="Amount" style="width:110px;">
+   <select id="bType" class="pl-sel"><option value="pct">%</option><option value="rs">Rs.</option></select>
+   <select id="bRound" class="pl-sel"><option value="0">No rounding</option><option value="5">Round to 5</option><option value="10">Round to 10</option><option value="50">Round to 50</option></select>
+   <button class="pl-btn gray" id="bApply" type="button"><i class="fa-solid fa-wand-magic-sparkles"></i> Apply</button>
+   <button class="pl-btn gray" id="bReset" type="button"><i class="fa-solid fa-rotate-left"></i> Undo changes</button>
+   <span style="flex:1"></span>
+   <label class="pl-chk" title="Patients already registered keep the price they were registered with. New registrations and billing for new patients use the new price."><input type="checkbox" id="freeze" checked> Keep old price for existing patients</label>
+   <button class="pl-btn green" id="save" type="button" disabled><i class="fa-solid fa-floppy-disk"></i> Save prices</button>
+  </div>
+  <div class="pl-row">
+   <span class="pl-lab">Print layout:</span>
+   <label class="pl-chk"><input type="checkbox" id="oGroup" checked> Group by department</label>
+   <label class="pl-chk"><input type="checkbox" id="oCode" checked> Code</label>
+   <label class="pl-chk"><input type="checkbox" id="oDept"> Department column</label>
+   <label class="pl-chk"><input type="checkbox" id="oSpec"> Specimen</label>
+   <select id="oCols" class="pl-sel"><option value="1">1 column</option><option value="2">2 columns</option></select>
+   <select id="oFs" class="pl-sel"><option value="s">Small text</option><option value="m" selected>Medium text</option><option value="l">Large text</option></select>
+   <span style="flex:1"></span>
+   <button class="pl-btn" id="print" type="button"><i class="fa-solid fa-print"></i> Print / Save PDF</button>
+  </div>
+  <div class="pl-note" id="note"></div>
+ </div>
+ <div class="pl-sheet pl-fs-m" id="sheet">
+  <div class="pl-head"><div><h2>Test Price List</h2><small>As of __TODAY__</small></div><div class="lab">KOLONNA LABORATORY</div></div>
+  <div id="cols" class="pl-cols"></div>
+ </div>
+</div>
+<div class="pl-toast" id="toast"></div>
+<script>
+(function(){
+ var TESTS=__DATA__, CAN_EDIT=__CAN_EDIT__;
+ var orig={}, cur={}, $=function(i){return document.getElementById(i);};
+ TESTS.forEach(function(t){orig[t.id]=t.price;cur[t.id]=t.price;});
+ var fmt=function(n){return Number(n).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});};
+ var depts=Array.from(new Set(TESTS.map(function(t){return t.dept;}))).sort();
+ depts.forEach(function(d){var o=document.createElement('option');o.value=d;o.textContent=d;$('dept').appendChild(o);});
+ $('sTotal').textContent=TESTS.length;
+ if(!CAN_EDIT){$('editRow').style.display='none';$('note').textContent='You can view and print the price list. Ask an administrator for the Manage Tests permission to change prices.';}
+ else $('note').textContent='Saved prices are used by Billing and by every new registration straight away. Tests highlighted in amber have no price yet - type one in.';
+ function toast(msg,kind){var t=$('toast');t.className='pl-toast '+kind;t.textContent=msg;t.style.display='block';clearTimeout(toast.h);toast.h=setTimeout(function(){t.style.display='none';},4200);}
+ function filtered(){
+  var q=$('q').value.trim().toLowerCase(),d=$('dept').value,u=$('onlyUnset').checked;
+  return TESTS.filter(function(t){
+   if(d&&t.dept!==d)return false; if(u&&!(Number(cur[t.id])>0))return false;
+   return !q||(t.name+' '+t.code+' '+t.dept).toLowerCase().indexOf(q)>-1;
+  });
+ }
+ function changedList(){return TESTS.filter(function(t){return Math.abs(Number(cur[t.id])-Number(orig[t.id]))>=0.005;});}
+ function stats(shown){
+  $('sShow').textContent=shown; $('sUnset').textContent=TESTS.filter(function(t){return !(Number(cur[t.id])>0);}).length;
+  var c=changedList().length; $('sChg').textContent=c; $('save').disabled=!(CAN_EDIT&&c>0);
+ }
+ function buildTable(items,startNo){
+  var group=$('oGroup').checked,showCode=$('oCode').checked,showDept=$('oDept').checked&&!group,showSpec=$('oSpec').checked;
+  var tb=document.createElement('table'); tb.className='plt';
+  var h='<thead><tr><th>#</th>'+(showCode?'<th>Code</th>':'')+'<th>Test name</th>'+(showDept?'<th>Department</th>':'')+(showSpec?'<th>Specimen</th>':'')+'<th class="pr">Price (Rs.)</th></tr></thead><tbody></tbody>';
+  tb.innerHTML=h; var body=tb.querySelector('tbody'), span=2+(showCode?1:0)+(showDept?1:0)+(showSpec?1:0), n=startNo;
+  items.forEach(function(it){
+   var tr=document.createElement('tr');
+   if(it.h){tr.className='g';var td=document.createElement('td');td.colSpan=span+1;td.textContent=it.h;tr.appendChild(td);body.appendChild(tr);return;}
+   var t=it.t; n++;
+   var price=Number(cur[t.id]), unset=!(price>0), chg=Math.abs(price-Number(orig[t.id]))>=0.005;
+   tr.className=(unset?'unset ':'')+(chg?'chg':''); tr.setAttribute('data-id',t.id);
+   var cells='<td class="n">'+n+'</td>'+(showCode?'<td class="c"></td>':'')+'<td class="nm"></td>'+(showDept?'<td class="d"></td>':'')+(showSpec?'<td class="s"></td>':'')+'<td class="pr"></td>';
+   tr.innerHTML=cells;
+   var tds=tr.children,i=1;
+   if(showCode){tds[i].textContent=t.code||'-';i++;}
+   tds[i].textContent=t.name;i++;
+   if(showDept){tds[i].textContent=t.dept;i++;}
+   if(showSpec){tds[i].textContent=t.spec||'-';i++;}
+   var pc=tds[i]; var inp=document.createElement('input'); inp.type='number'; inp.className='pin'; inp.min='0'; inp.step='0.01'; inp.setAttribute('data-id',t.id);
+   inp.value=unset&&!chg?'':price; inp.placeholder=unset?'Set price':''; if(!CAN_EDIT)inp.readOnly=true;
+   var pv=document.createElement('span'); pv.className='pv'; pv.textContent=unset?'-':fmt(price);
+   inp.addEventListener('input',function(){
+    var v=parseFloat(inp.value); cur[t.id]=isNaN(v)||v<0?0:v;
+    var c=Math.abs(cur[t.id]-orig[t.id])>=0.005; tr.classList.toggle('chg',c); tr.classList.toggle('unset',!(cur[t.id]>0));
+    pv.textContent=cur[t.id]>0?fmt(cur[t.id]):'-'; stats(Number($('sShow').textContent));
+   });
+   inp.addEventListener('keydown',function(e){
+    if(e.key==='Enter'){e.preventDefault();var all=Array.from(document.querySelectorAll('.pin'));var nx=all[all.indexOf(inp)+1];if(nx){nx.focus();nx.select();}}
+    if(e.key==='Escape'){inp.value=orig[t.id]>0?orig[t.id]:'';inp.dispatchEvent(new Event('input'));}
+   });
+   inp.addEventListener('focus',function(){inp.select();});
+   pc.appendChild(inp); pc.appendChild(pv); body.appendChild(tr);
+  });
+  return tb;
+ }
+ function render(){
+  var list=filtered(), group=$('oGroup').checked, items=[], last=null;
+  list.forEach(function(t){ if(group&&t.dept!==last){items.push({h:t.dept});last=t.dept;} items.push({t:t}); });
+  var cols=$('cols'); cols.innerHTML='';
+  var two=$('oCols').value==='2'&&items.length>8; cols.className='pl-cols'+(two?' two':'');
+  $('sheet').className='pl-sheet pl-fs-'+$('oFs').value;
+  if(!items.length){cols.innerHTML='<div class="pl-empty">No tests match.</div>';}
+  else if(!two){cols.appendChild(buildTable(items,0));}
+  else{
+   var mid=Math.ceil(items.length/2); if(items[mid-1].h)mid--;
+   var a=items.slice(0,mid), b=items.slice(mid);
+   if(group&&b.length&&!b[0].h){var g=null;for(var i=mid-1;i>=0;i--){if(items[i].h){g=items[i].h;break;}} if(g)b.unshift({h:g+' (cont.)'});}
+   var cnt=a.filter(function(x){return x.t;}).length;
+   cols.appendChild(buildTable(a,0)); cols.appendChild(buildTable(b,cnt));
+  }
+  stats(list.length);
+ }
+ ['q','dept','onlyUnset','oGroup','oCode','oDept','oSpec','oCols','oFs'].forEach(function(id){$(id).addEventListener(id==='q'?'input':'change',render);});
+ $('bApply').onclick=function(){
+  var v=parseFloat($('bVal').value); if(isNaN(v)||v<=0){toast('Enter an amount first.','err');return;}
+  var op=$('bOp').value==='inc'?1:-1, pct=$('bType').value==='pct', r=parseFloat($('bRound').value), n=0;
+  filtered().forEach(function(t){
+   var p=Number(cur[t.id]); if(!(p>0))return;
+   var np=pct?p*(1+op*v/100):p+op*v; if(r>0)np=Math.round(np/r)*r; np=Math.max(0,Math.round(np*100)/100); cur[t.id]=np; n++;
+  });
+  render(); toast(n+' price(s) adjusted - review, then press Save prices.','ok');
+ };
+ $('bReset').onclick=function(){TESTS.forEach(function(t){cur[t.id]=orig[t.id];});render();};
+ $('save').onclick=function(){
+  var ch=changedList(); if(!ch.length)return;
+  var zero=ch.filter(function(t){return !(cur[t.id]>0);}).length;
+  if(!confirm('Save '+ch.length+' price change(s)?'+(zero?'\n'+zero+' test(s) will be saved with no price (0).':'')))return;
+  $('save').disabled=true;
+  fetch('/api/update-test-prices',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',
+   body:JSON.stringify({freeze_existing:$('freeze').checked,changes:ch.map(function(t){return {id:t.id,price:cur[t.id]};})})})
+  .then(function(r){return r.json().catch(function(){return {ok:false,error:'Unexpected response'};});})
+  .then(function(d){
+   if(d.ok){ch.forEach(function(t){orig[t.id]=cur[t.id];t.price=cur[t.id];});render();toast('Saved '+d.updated+' price(s). Billing now uses them.','ok');}
+   else{toast(d.error||'Could not save.','err');stats(Number($('sShow').textContent));}
+  }).catch(function(){toast('Network error - nothing was saved.','err');stats(Number($('sShow').textContent));});
+ };
+ $('print').onclick=function(){ if(changedList().length&&!confirm('You have unsaved price changes. The printout will show the typed (unsaved) prices. Print anyway?'))return; window.print(); };
+ window.addEventListener('beforeunload',function(e){if(changedList().length){e.preventDefault();e.returnValue='';}});
+ render();
+})();
+</script>
+</body></html>
+"""
+
+_TESTCOUNT_TEMPLATE = r"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Lab System - Test-wise Count</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+<style>
+.tc{--p:var(--primary,#0f4c81);--tcc:var(--card,#fff);--tx:var(--text,#1e293b);--mu:var(--muted,#64748b);--bd:var(--border,#dbe4f0);--soft:var(--primary-soft,#eaf2fb);
+ max-width:1350px;margin:0 auto;padding:4px 4px 40px;color:var(--tx);font-family:'Segoe UI',system-ui,Arial,sans-serif;}
+.tc *{box-sizing:border-box;}
+.card3d{background:linear-gradient(160deg,var(--tcc),var(--soft));border:1px solid var(--bd);border-bottom:5px solid rgba(15,76,129,.22);border-radius:18px;
+ box-shadow:0 18px 28px -14px rgba(15,61,110,.3),inset 0 1px 0 rgba(255,255,255,.7);}
+.tc-filter{padding:14px 16px;margin-bottom:16px;}
+.tc-row{display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;}
+.tc-row+.tc-row{margin-top:12px;}
+.tc-f{display:flex;flex-direction:column;gap:4px;} .tc-f label{font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.4px;color:var(--mu);}
+.tc-in,.tc-sel{height:40px;border:1px solid var(--bd);border-radius:11px;padding:0 12px;font-size:14px;background:var(--tcc);color:var(--tx);outline:none;font-family:inherit;box-shadow:inset 0 2px 4px rgba(15,23,42,.07);}
+.tc-in:focus,.tc-sel:focus{border-color:var(--p);box-shadow:0 0 0 3px rgba(15,76,129,.15);}
+.chips{display:flex;gap:7px;flex-wrap:wrap;}
+.chip{border:0;border-radius:99px;padding:7px 13px;font-weight:800;font-size:12.5px;cursor:pointer;color:#0f3d6e;font-family:inherit;background:linear-gradient(180deg,#fff,#e2e8f0);box-shadow:0 3px 0 #b6c2d4;}
+.chip.on{color:#fff;background:linear-gradient(180deg,#2f80ed,#0f4c81);box-shadow:0 3px 0 #0a3560;}
+.chip:active{transform:translateY(3px);box-shadow:none;}
+.btn{height:40px;border:0;border-radius:11px;padding:0 16px;font-weight:800;font-size:13.5px;cursor:pointer;color:#fff;font-family:inherit;display:inline-flex;align-items:center;gap:7px;background:linear-gradient(180deg,#2f80ed,#0f4c81);box-shadow:0 4px 0 #0a3560,0 7px 12px rgba(15,76,129,.28);}
+.btn:active{transform:translateY(4px);box-shadow:0 0 0 #0a3560;}
+.btn.green{background:linear-gradient(180deg,#22c55e,#15803d);box-shadow:0 4px 0 #0f5c2c,0 7px 12px rgba(22,163,74,.28);}
+.btn.gray{background:linear-gradient(180deg,#f8fafc,#e2e8f0);color:#334155;box-shadow:0 4px 0 #b6c2d4;}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:14px;margin-bottom:16px;perspective:1200px;}
+.kpi{padding:14px 18px;transform:rotateX(3deg);transition:.2s;} .kpi:hover{transform:rotateX(0) translateY(-4px);}
+.kpi b{display:block;font-size:26px;color:var(--p);font-weight:800;line-height:1.15;word-break:break-word;} .kpi span{font-size:11.5px;font-weight:800;color:var(--mu);text-transform:uppercase;letter-spacing:.5px;}
+.kpi small{display:block;color:var(--mu);font-size:12px;margin-top:2px;}
+.split{display:grid;grid-template-columns:380px minmax(0,1fr);gap:18px;align-items:start;}
+@media(max-width:1000px){.split{grid-template-columns:1fr;}}
+.list{padding:12px;position:sticky;top:8px;max-height:calc(100vh - 30px);display:flex;flex-direction:column;}
+.list-tools{display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap;} .list-tools .tc-in{flex:1;min-width:120px;} .list-tools .tc-sel{width:100%;}
+.items{overflow-y:auto;display:grid;gap:8px;padding:2px 4px 8px 2px;}
+.it{display:block;width:100%;text-align:left;border:1px solid var(--bd);border-bottom:4px solid #cbd5e1;border-radius:13px;padding:10px 12px;cursor:pointer;background:linear-gradient(180deg,var(--tcc),#f1f5f9);color:var(--tx);font-family:inherit;transition:transform .12s,box-shadow .12s;box-shadow:0 6px 10px -6px rgba(15,23,42,.25);}
+.it:hover{transform:translateY(-2px);}
+.it.on{border-color:#2563eb;border-bottom-color:#1d4ed8;background:linear-gradient(180deg,#eff6ff,#dbeafe);}
+.it-h{display:flex;align-items:center;gap:8px;} .it-n{font-weight:800;font-size:13.5px;flex:1;min-width:0;} .it-c{font-weight:800;font-size:18px;color:var(--p);}
+.it-code{font-size:10.5px;font-weight:800;background:var(--soft);color:var(--p);border-radius:6px;padding:1px 7px;}
+.it-s{display:flex;justify-content:space-between;font-size:11.5px;color:var(--mu);margin-top:3px;}
+.bar{height:5px;border-radius:99px;background:#e2e8f0;margin-top:6px;overflow:hidden;} .bar i{display:block;height:100%;background:linear-gradient(90deg,#60a5fa,#2563eb);border-radius:99px;}
+.detail{padding:18px;min-height:300px;}
+.dh{display:flex;flex-wrap:wrap;gap:10px;align-items:flex-start;justify-content:space-between;margin-bottom:12px;}
+.dh h2{margin:0;font-size:21px;color:var(--p);} .dh small{color:var(--mu);font-weight:700;}
+.mini{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-bottom:14px;}
+.mini div{border:1px solid var(--bd);border-radius:12px;padding:9px 12px;background:var(--tcc);box-shadow:inset 0 -3px 0 rgba(15,76,129,.1);} .mini b{display:block;font-size:17px;color:var(--p);} .mini span{font-size:11px;color:var(--mu);font-weight:800;text-transform:uppercase;}
+.trend{display:flex;align-items:flex-end;gap:3px;height:70px;padding:6px 4px 0;border:1px dashed var(--bd);border-radius:12px;margin-bottom:14px;overflow-x:auto;}
+.trend i{flex:1 0 8px;max-width:26px;min-height:3px;border-radius:4px 4px 0 0;background:linear-gradient(180deg,#60a5fa,#2563eb);position:relative;}
+.dt-tools{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:10px;align-items:center;} .dt-tools .tc-in{flex:1;min-width:180px;}
+.dt-wrap{overflow-x:auto;}
+table.dt{width:100%;border-collapse:collapse;font-size:13px;}
+.dt th{text-align:left;padding:9px 10px;font-size:11.5px;text-transform:uppercase;letter-spacing:.4px;color:var(--mu);background:var(--soft);border-bottom:2px solid var(--bd);white-space:nowrap;cursor:pointer;user-select:none;}
+.dt th:hover{color:var(--p);} .dt td{padding:8px 10px;border-bottom:1px solid var(--bd);vertical-align:middle;}
+.dt td.r,.dt th.r{text-align:right;} .dt td.nm{font-weight:700;}
+.dt tfoot td{font-weight:800;background:var(--soft);border-top:2px solid var(--bd);}
+.tag{display:inline-block;border-radius:99px;padding:2px 9px;font-size:11px;font-weight:800;} .tag.ok{background:#dcfce7;color:#166534;} .tag.pend{background:#fef3c7;color:#92400e;}
+.empty{padding:40px;text-align:center;color:var(--mu);}
+.err{background:#fee2e2;color:#991b1b;padding:10px 14px;border-radius:12px;font-weight:700;margin-bottom:14px;}
+/* ---- standard flat look (overrides the older 3D styling) ---- */
+.card3d{background:var(--tcc);border:1px solid var(--bd);border-radius:12px;box-shadow:0 2px 10px rgba(13,71,161,.06);}
+.tc-filter{padding:10px 14px;margin-bottom:12px;}
+.tc-row{gap:8px;} .tc-row+.tc-row{margin-top:8px;}
+.tc-f label{font-size:10.5px;}
+.tc-in,.tc-sel{height:34px;border-radius:8px;padding:0 10px;font-size:13px;box-shadow:none;}
+.tc-in:focus,.tc-sel:focus{box-shadow:0 0 0 3px var(--soft);}
+.chip{padding:0 12px;height:28px;border-radius:8px;font-size:12px;font-weight:700;background:var(--tcc);color:var(--tx);border:1px solid var(--bd);box-shadow:none;}
+.chip:hover{background:var(--soft);} .chip.on{background:var(--p);color:#fff;border-color:var(--p);box-shadow:none;} .chip:active{transform:none;}
+.btn,.btn.green,.btn.gray{height:34px;border-radius:8px;padding:0 14px;font-size:13px;font-weight:700;box-shadow:none;background:var(--p);color:#fff;}
+.btn:hover{filter:brightness(1.1);} .btn:active{transform:none;box-shadow:none;}
+.btn.green{background:#16a34a;} .btn.gray{background:var(--tcc);color:var(--tx);border:1px solid var(--bd);} .btn.gray:hover{background:var(--soft);filter:none;}
+.kpis{gap:8px;margin-bottom:12px;perspective:none;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));}
+.kpi{padding:9px 14px;transform:none !important;} .kpi b{font-size:19px;} .kpi span{font-size:10.5px;} .kpi small{font-size:11px;margin-top:0;}
+.split{grid-template-columns:320px minmax(0,1fr);gap:12px;}
+.list{padding:10px;}
+.it{border:1px solid var(--bd);border-radius:10px;padding:7px 10px;background:var(--tcc);box-shadow:none;}
+.it:hover{transform:none;border-color:var(--p);}
+.it.on{border-color:var(--p);background:var(--soft);}
+.it-n{font-size:13px;} .it-c{font-size:16px;}
+.bar{height:4px;} .bar i{background:var(--p);}
+.detail{padding:14px;}
+.dh h2{font-size:17px;}
+.mini div{border-radius:8px;padding:6px 10px;box-shadow:none;background:var(--soft);border-color:transparent;} .mini b{font-size:15px;}
+.trend{height:54px;border-radius:8px;}
+.trend i{background:var(--p);opacity:.75;}
+.dt th{padding:7px 8px;font-size:11px;background:var(--p);color:#fff;border-bottom:0;}
+.dt th:hover{color:#fff;opacity:.85;}
+.dt td{padding:5px 8px;}
+.dt tbody tr:hover td{background:var(--soft);}
+.dt td:nth-child(2){white-space:nowrap;}
+.err{border-radius:8px;}
+.printonly{display:none;}
+@page{size:A4;margin:12mm;}
+@media print{
+ .ms-page-titlebar,.noprint,.tc-filter,.kpis,.list{display:none !important;}
+ .tc{max-width:none;padding:0;} .split{display:block;} .card3d{border:0;box-shadow:none;background:none;border-radius:0;}
+ .printonly{display:block;} .detail{padding:0;} body.ps .detail{display:none !important;} body.pd #psum{display:none !important;}
+ .dt th{background:#eee !important;color:#000;-webkit-print-color-adjust:exact;print-color-adjust:exact;} .dt td{border-bottom:.5px solid #999;padding:3px 6px;color:#000;} .dt tr{break-inside:avoid;}
+ .dt thead{display:table-header-group;} .mini div{box-shadow:none;} .trend{display:none;} .tag{border:1px solid #999;background:none !important;color:#000 !important;}
+}
+</style></head><body>
+<div class="tc" id="tc">
+ <div id="errbox"></div>
+ <form class="card3d tc-filter noprint" id="ff" method="get" action="/reports">
+  <input type="hidden" name="report_type" value="test"><input type="hidden" name="preset" id="fPreset">
+  <div class="tc-row"><div class="tc-f" style="flex:1"><label>Quick range</label><div class="chips" id="chips"></div></div></div>
+  <div class="tc-row">
+   <div class="tc-f"><label>From</label><input class="tc-in" type="date" name="start_date" id="fStart"></div>
+   <div class="tc-f"><label>To</label><input class="tc-in" type="date" name="end_date" id="fEnd"></div>
+   <div class="tc-f"><label>Doctor</label><select class="tc-sel" name="doctor" id="fDoc"><option value="all">All doctors</option></select></div>
+   <div class="tc-f"><label>Center</label><select class="tc-sel" name="center" id="fCen"><option value="all">All centers</option></select></div>
+   <button class="btn" type="submit"><i class="fa-solid fa-filter"></i> Apply</button>
+   <span style="flex:1"></span>
+   <button class="btn gray" type="button" id="bPs"><i class="fa-solid fa-print"></i> Print summary</button>
+   <button class="btn green" type="button" id="bCsvAll"><i class="fa-solid fa-file-csv"></i> Export all</button>
+  </div>
+ </form>
+ <div class="kpis noprint" id="kpis"></div>
+ <div class="split">
+  <aside class="card3d list noprint">
+   <div class="list-tools">
+    <input class="tc-in" id="q" type="search" placeholder="Search test or code..." autocomplete="off">
+    <select class="tc-sel" id="dept"><option value="">All departments</option></select>
+    <select class="tc-sel" id="sort"><option value="count">Most performed first</option><option value="rev">Highest revenue first</option><option value="name">Name A-Z</option></select>
+   </div>
+   <div class="items" id="items"></div>
+  </aside>
+  <section class="card3d detail" id="detail"></section>
+ </div>
+ <div id="psum" class="printonly"></div>
+</div>
+<script>
+(function(){
+ var D=__DATA__, ROWS=D.rows, $=function(i){return document.getElementById(i);};
+ var money=function(n){return Number(n).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});};
+ var esc=function(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});};
+ if(D.error){$('errbox').innerHTML='<div class="err">Could not load data: '+esc(D.error)+'</div>';}
+ // ---- filter form
+ D.doctors.forEach(function(d){var o=document.createElement('option');o.value=d[0];o.textContent=d[1];$('fDoc').appendChild(o);});
+ D.centers.forEach(function(c){var o=document.createElement('option');o.value=c;o.textContent=c;$('fCen').appendChild(o);});
+ $('fStart').value=D.f.start;$('fEnd').value=D.f.end;$('fDoc').value=D.f.doctor;$('fCen').value=D.f.center;$('fPreset').value=D.f.preset||'custom';
+ function iso(d){var m=d.getMonth()+1,dd=d.getDate();return d.getFullYear()+'-'+(m<10?'0':'')+m+'-'+(dd<10?'0':'')+dd;}
+ var T=new Date(D.today+'T00:00:00');
+ var PRE=[['today','Today',function(){return [T,T];}],
+  ['yesterday','Yesterday',function(){var y=new Date(T);y.setDate(y.getDate()-1);return [y,y];}],
+  ['week','This week',function(){var s=new Date(T);s.setDate(s.getDate()-((s.getDay()+6)%7));return [s,T];}],
+  ['this_month','This month',function(){return [new Date(T.getFullYear(),T.getMonth(),1),T];}],
+  ['last_month','Last month',function(){return [new Date(T.getFullYear(),T.getMonth()-1,1),new Date(T.getFullYear(),T.getMonth(),0)];}],
+  ['d30','Last 30 days',function(){var s=new Date(T);s.setDate(s.getDate()-29);return [s,T];}],
+  ['year','This year',function(){return [new Date(T.getFullYear(),0,1),T];}],
+  ['all','All time',null]];
+ PRE.forEach(function(p){var b=document.createElement('button');b.type='button';b.className='chip'+(D.f.preset===p[0]?' on':'');b.textContent=p[1];
+  b.onclick=function(){$('fPreset').value=p[0];if(p[2]){var r=p[2]();$('fStart').value=iso(r[0]);$('fEnd').value=iso(r[1]);}else{$('fStart').value='';$('fEnd').value='';}$('ff').submit();};$('chips').appendChild(b);});
+ ['fStart','fEnd'].forEach(function(i){$(i).addEventListener('change',function(){$('fPreset').value='custom';});});
+ // ---- aggregate
+ var depts=Array.from(new Set(ROWS.map(function(r){return r.dept;}))).sort();
+ depts.forEach(function(d){var o=document.createElement('option');o.value=d;o.textContent=d;$('dept').appendChild(o);});
+ var G={}; ROWS.forEach(function(r){var g=G[r.tid]||(G[r.tid]={tid:r.tid,code:r.code,name:r.test,dept:r.dept,rows:[],rev:0});g.rows.push(r);g.rev+=r.price;});
+ var LIST=Object.keys(G).map(function(k){return G[k];});
+ var sel='all', dq='', dsort={k:'date',d:-1};
+ var totalCount=ROWS.length, totalRev=ROWS.reduce(function(a,r){return a+r.price;},0), maxCount=LIST.reduce(function(a,g){return Math.max(a,g.rows.length);},1);
+ function kpis(){
+  var top=LIST.slice().sort(function(a,b){return b.rows.length-a.rows.length;})[0];
+  var pts=new Set(ROWS.map(function(r){return r.pid;})).size;
+  $('kpis').innerHTML=[['Tests performed',totalCount,''],['Different tests',LIST.length,''],['Patients',pts,''],['Revenue (LKR)',money(totalRev),''],['Most performed',top?esc(top.name):'-',top?top.rows.length+' times':'']]
+   .map(function(k){return '<div class="card3d kpi"><span>'+k[0]+'</span><b>'+k[1]+'</b>'+(k[2]?'<small>'+k[2]+'</small>':'')+'</div>';}).join('');
+ }
+ function visible(){
+  var q=$('q').value.trim().toLowerCase(),d=$('dept').value,s=$('sort').value;
+  var l=LIST.filter(function(g){return (!d||g.dept===d)&&(!q||(g.name+' '+g.code).toLowerCase().indexOf(q)>-1);});
+  l.sort(function(a,b){return s==='name'?a.name.localeCompare(b.name):s==='rev'?b.rev-a.rev:(b.rows.length-a.rows.length)||a.name.localeCompare(b.name);});
+  return l;
+ }
+ function renderList(){
+  var l=visible(),h='';
+  h+='<button type="button" class="it'+(sel==='all'?' on':'')+'" data-t="all"><div class="it-h"><span class="it-n"><i class="fa-solid fa-layer-group"></i> All tests</span><span class="it-c">'+totalCount+'</span></div><div class="it-s"><span>'+LIST.length+' different tests</span><span>Rs. '+money(totalRev)+'</span></div></button>';
+  l.forEach(function(g){
+   h+='<button type="button" class="it'+(String(sel)===String(g.tid)?' on':'')+'" data-t="'+g.tid+'"><div class="it-h"><span class="it-n">'+esc(g.name)+'</span>'+(g.code?'<span class="it-code">'+esc(g.code)+'</span>':'')+'<span class="it-c">'+g.rows.length+'</span></div>'+
+    '<div class="it-s"><span>'+esc(g.dept)+'</span><span>Rs. '+money(g.rev)+'</span></div><div class="bar"><i style="width:'+Math.round(g.rows.length*100/maxCount)+'%"></i></div></button>';
+  });
+  if(!l.length)h+='<div class="empty">No tests match.</div>';
+  $('items').innerHTML=h;
+  Array.prototype.forEach.call($('items').querySelectorAll('.it'),function(b){b.onclick=function(){var t=b.getAttribute('data-t');sel=t==='all'?'all':Number(t);dq='';renderList();renderDetail();};});
+ }
+ var COLS=[['date','Date'],['ref','Invoice / Lab No'],['patient','Patient'],['age','Age / Sex'],['doctor','Doctor'],['center','Center'],['price','Price (LKR)','r'],['done','Status']];
+ function currentRows(){
+  var rs=sel==='all'?visible().reduce(function(a,g){return a.concat(g.rows);},[]):(G[sel]?G[sel].rows:[]);
+  if(sel==='all'&&!$('q').value&&!$('dept').value)rs=ROWS;
+  return rs;
+ }
+ function renderDetail(){
+  var rs=currentRows(), one=sel!=='all'&&G[sel], g=one?G[sel]:null;
+  var q=dq.toLowerCase();
+  var shown=rs.filter(function(r){return !q||(r.patient+' '+r.ref+' '+r.doctor+' '+r.center+' '+r.test+' '+r.phone).toLowerCase().indexOf(q)>-1;});
+  shown=shown.slice().sort(function(a,b){var k=dsort.k,x=a[k],y=b[k];if(k==='date'){x=a.date+a.time;y=b.date+b.time;}
+   var c=(typeof x==='number'&&typeof y==='number')?x-y:String(x).localeCompare(String(y));return c*dsort.d;});
+  var rev=shown.reduce(function(a,r){return a+r.price;},0), done=shown.filter(function(r){return r.done;}).length;
+  var days={}; shown.forEach(function(r){days[r.date]=(days[r.date]||0)+1;});
+  var dk=Object.keys(days).sort(), mx=Math.max.apply(null,dk.map(function(k){return days[k];}).concat([1]));
+  var title=one?esc(g.name):'All tests', sub=one?((g.code?esc(g.code)+' &middot; ':'')+esc(g.dept)):(visible().length+' tests listed');
+  var h='<div class="dh"><div><h2>'+title+'</h2><small>'+sub+'</small></div><div class="noprint" style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn gray" id="bPd" type="button"><i class="fa-solid fa-print"></i> Print</button><button class="btn green" id="bCsv" type="button"><i class="fa-solid fa-file-csv"></i> Export CSV</button></div></div>';
+  h+='<div class="mini"><div><b>'+shown.length+'</b><span>Times performed</span></div><div><b>'+money(rev)+'</b><span>Revenue (LKR)</span></div><div><b>'+(shown.length?money(rev/shown.length):'0.00')+'</b><span>Average price</span></div><div><b>'+done+' / '+(shown.length-done)+'</b><span>Reported / Pending</span></div><div><b>'+(dk.length?esc(dk[0])+(dk.length>1?' &rarr; '+esc(dk[dk.length-1]):''):'-')+'</b><span>Period</span></div></div>';
+  if(dk.length>1){h+='<div class="trend noprint" title="Tests per day">'+dk.map(function(k){return '<i style="height:'+Math.max(4,Math.round(days[k]*60/mx))+'px" title="'+esc(k)+': '+days[k]+'"></i>';}).join('')+'</div>';}
+  h+='<div class="dt-tools noprint"><input class="tc-in" id="dq" type="search" placeholder="Search patient, invoice, doctor, center..." value="'+esc(dq)+'" autocomplete="off"></div>';
+  var cols=COLS.slice(); if(!one)cols.splice(1,0,['test','Test']);
+  h+='<div class="dt-wrap"><table class="dt"><thead><tr><th class="r" style="width:40px;cursor:default">#</th>'+cols.map(function(c){return '<th class="'+(c[2]||'')+'" data-k="'+c[0]+'">'+c[1]+(dsort.k===c[0]?(dsort.d>0?' &#9650;':' &#9660;'):'')+'</th>';}).join('')+'</tr></thead><tbody>';
+  shown.forEach(function(r,i){
+   h+='<tr><td class="r" style="color:var(--mu)">'+(i+1)+'</td><td>'+esc(r.date)+' <small style="color:var(--mu)">'+esc(r.time)+'</small></td>'+(one?'':'<td class="nm">'+esc(r.test)+'</td>')+
+    '<td>'+esc(r.ref)+'</td><td class="nm">'+esc(r.patient)+'</td><td>'+esc((r.age!==''?r.age+'y':'')+(r.gender?' / '+r.gender.charAt(0):''))+'</td><td>'+esc(r.doctor)+'</td><td>'+esc(r.center)+'</td><td class="r">'+money(r.price)+'</td><td><span class="tag '+(r.done?'ok':'pend')+'">'+(r.done?'Reported':'Pending')+'</span></td></tr>';
+  });
+  if(!shown.length)h+='<tr><td colspan="'+(cols.length+1)+'" class="empty">No records for the selected filters.</td></tr>';
+  h+='</tbody><tfoot><tr><td colspan="'+(cols.length-1)+'" class="r">TOTAL &mdash; '+shown.length+' record(s)</td><td class="r">'+money(rev)+'</td><td></td></tr></tfoot></table></div>';
+  $('detail').innerHTML=h;
+  var dqi=$('dq'); dqi.addEventListener('input',function(){dq=dqi.value;var pos=dqi.selectionStart;renderDetail();var n=$('dq');n.focus();try{n.setSelectionRange(pos,pos);}catch(e){}});
+  Array.prototype.forEach.call($('detail').querySelectorAll('th[data-k]'),function(th){th.onclick=function(){var k=th.getAttribute('data-k');dsort=dsort.k===k?{k:k,d:-dsort.d}:{k:k,d:(k==='price'?-1:1)};renderDetail();};});
+  $('bPd').onclick=function(){document.body.classList.remove('ps');document.body.classList.add('pd');window.print();};
+  $('bCsv').onclick=function(){csv(shown,one?g.name:'all-tests');};
+ }
+ function csv(rs,name){
+  var head=['Date','Time','Test','Code','Invoice / Lab No','Patient','Age','Gender','Phone','Doctor','Center','Price (LKR)','Status'];
+  var q=function(v){v=String(v==null?'':v);return /[",\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v;};
+  var lines=[head.join(',')].concat(rs.map(function(r){return [r.date,r.time,r.test,r.code,r.ref,r.patient,r.age,r.gender,r.phone,r.doctor,r.center,r.price.toFixed(2),r.done?'Reported':'Pending'].map(q).join(',');}));
+  var blob=new Blob(['﻿'+lines.join('\r\n')],{type:'text/csv;charset=utf-8'});
+  var a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='test-wise-'+String(name).replace(/[^A-Za-z0-9_-]+/g,'_')+'-'+D.today+'.csv';document.body.appendChild(a);a.click();setTimeout(function(){URL.revokeObjectURL(a.href);a.remove();},500);
+ }
+ function summaryPrint(){
+  var l=LIST.slice().sort(function(a,b){return b.rows.length-a.rows.length||a.name.localeCompare(b.name);});
+  var range=D.f.start||D.f.end?(D.f.start||'...')+' to '+(D.f.end||'...'):'All time';
+  var h='<div style="border-bottom:2px solid #000;padding-bottom:8px;margin-bottom:10px;display:flex;justify-content:space-between;align-items:flex-end"><div><h2 style="margin:0">Test-wise Count Report</h2><small>'+esc(range)+' &middot; cancelled bills excluded</small></div><b>KOLONNA LABORATORY</b></div>';
+  h+='<table class="dt"><thead><tr><th>#</th><th>Code</th><th>Test</th><th>Department</th><th class="r">Times performed</th><th class="r">Revenue (LKR)</th></tr></thead><tbody>';
+  l.forEach(function(g,i){h+='<tr><td>'+(i+1)+'</td><td>'+esc(g.code||'-')+'</td><td><b>'+esc(g.name)+'</b></td><td>'+esc(g.dept)+'</td><td class="r">'+g.rows.length+'</td><td class="r">'+money(g.rev)+'</td></tr>';});
+  h+='</tbody><tfoot><tr><td colspan="4" class="r">TOTAL</td><td class="r">'+totalCount+'</td><td class="r">'+money(totalRev)+'</td></tr></tfoot></table>';
+  $('psum').innerHTML=h;
+ }
+ $('bPs').onclick=function(){summaryPrint();document.body.classList.remove('pd');document.body.classList.add('ps');window.print();};
+ $('bCsvAll').onclick=function(){csv(ROWS,'all-tests');};
+ ['q','dept','sort'].forEach(function(i){$(i).addEventListener(i==='q'?'input':'change',function(){renderList();if(sel==='all')renderDetail();});});
+ window.addEventListener('afterprint',function(){document.body.classList.remove('ps','pd');});
+ kpis();renderList();renderDetail();
+})();
+</script>
+</body></html>
+"""
+
+_PD_CSS = """
+body { font-family: 'Inter','Segoe UI',Arial,sans-serif; background: #f4f7fb; padding: 24px; margin: 0; }
+.pd { --pd-ok:#27ae60; --pd-wait:#e74c3c; --pd-danger:#c62828; font-size: 13.5px;
+      background: var(--card,#fff); color: var(--text,#12296b); border: 1px solid var(--border,#e3eaf6);
+      border-radius: 12px; box-shadow: var(--shadow,0 4px 15px rgba(0,0,0,.08)); padding: 20px 22px;
+      display: flex; flex-direction: column; gap: 14px; box-sizing: border-box; }
+.pd *, .pd *::before, .pd *::after { box-sizing: border-box; }
+.pd a { text-decoration: none; }
+.pd-muted { color: var(--muted,#6b7a99); font-size: 12.5px; }
+.pd-tabs { display: flex; flex-wrap: wrap; gap: 8px; }
+.pd-tab { display: inline-flex; align-items: center; gap: 7px; height: 36px; padding: 0 16px; border-radius: 8px;
+          font-size: 13px; font-weight: 700; border: 1px solid var(--primary,#0d47a1); color: var(--primary,#0d47a1); background: var(--card,#fff); }
+.pd-tab:hover { background: var(--primary-soft,#dce8fb); }
+.pd-tab.is-on { background: var(--primary,#0d47a1); color: var(--card,#fff); }
+.pd-tab.pd-tab-danger { color: var(--pd-danger); border-color: var(--pd-danger); }
+.pd-tab.pd-tab-danger:hover { background: rgba(198,40,40,.08); }
+.pd-tab.pd-tab-danger.is-on { background: var(--pd-danger); color: #fff; }
+.pd-notice { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-radius: 8px; font-weight: 700; font-size: 13px; }
+.pd-notice.ok { background: #dcfce7; color: #15803d; border: 1px solid #86efac; }
+.pd-notice.bad { background: #fdecea; color: #c0392b; border: 1px solid #f5c6cb; }
+.pd-filter { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; padding: 14px; border-radius: 8px;
+             background: var(--primary-soft,#dce8fb); border: 1px solid var(--border,#e3eaf6); }
+.pd-field { display: flex; flex-direction: column; gap: 5px; flex: 1 1 160px; min-width: 0; }
+.pd-field.grow { flex: 2 1 240px; }
+.pd-field label { font-size: 12px; font-weight: 700; color: var(--text,#12296b); }
+.pd-field input { height: 38px; padding: 0 10px; border-radius: 6px; border: 1px solid var(--border,#cbd5e1); background: var(--card,#fff);
+                  color: var(--text,#12296b); font-size: 13.5px; font-family: inherit; width: 100%; outline: none; }
+.pd-field input:focus { border-color: var(--primary,#0d47a1); box-shadow: 0 0 0 2px rgba(25,118,210,.25); }
+.pd-actions { display: flex; gap: 8px; }
+.pd-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 38px; padding: 0 16px; border-radius: 6px;
+          font-size: 13px; font-weight: 700; cursor: pointer; border: 1px solid var(--border,#cbd5e1); background: var(--card,#fff);
+          color: var(--text,#12296b); font-family: inherit; }
+.pd-btn:hover { filter: brightness(.96); }
+.pd-btn-primary { background: var(--primary,#0d47a1); color: var(--card,#fff); border-color: var(--primary,#0d47a1); }
+.pd-btn-primary:hover { filter: brightness(1.12); }
+.pd-btn-danger { background: var(--pd-danger); color: #fff; border-color: var(--pd-danger); height: 32px; padding: 0 12px; font-size: 12.5px; }
+.pd-btn-sm { height: 34px; padding: 0 14px; }
+.pd-tablewrap { overflow-x: auto; border: 1px solid var(--border,#e3eaf6); border-radius: 8px; }
+.pd-table { width: 100%; border-collapse: collapse; text-align: left; min-width: 760px; }
+.pd-table th { white-space: nowrap; padding: 11px 14px; font-size: 12px; letter-spacing: .05em; text-transform: uppercase; font-weight: 700;
+               background: var(--primary,#0d47a1); color: var(--card,#fff); }
+.pd-table td { padding: 10px 14px; border-top: 1px solid var(--border,#e3eaf6); font-size: 13.5px; color: var(--text,#12296b); vertical-align: middle; }
+.pd-table tbody tr:nth-child(even) { background: rgba(13,71,161,.025); }
+.pd-table tbody tr:hover { background: var(--primary-soft,#dce8fb); }
+.pd-table td.num { text-align: right; font-variant-numeric: tabular-nums; }
+.pd-ref { font-weight: 800; color: var(--primary,#0d47a1); white-space: nowrap; }
+.pd-name { font-weight: 600; }
+.pd-tests { color: var(--text,#12296b); line-height: 1.3; }
+.pd-chip { display: inline-block; margin: 2px 4px 2px 0; padding: 2px 9px; border-radius: 6px; font-size: 11.5px; font-weight: 700; letter-spacing: .2px; line-height: 1.5;
+  color: var(--primary,#0d47a1); background: var(--primary-soft,#e8f1fb); border: 1px solid var(--border,#c9dcf3); white-space: nowrap; }
+.pd-date { white-space: nowrap; }
+.pd-date small { display: block; color: var(--muted,#6b7a99); font-size: 11.5px; }
+.pd-badge { display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px; border-radius: 4px; font-size: 12px; font-weight: 700; color: #fff; white-space: nowrap; }
+.pd-ok { background: var(--pd-ok); }
+.pd-wait { background: var(--pd-wait); }
+.pd-badge:hover { filter: brightness(1.08); }
+.pd-empty td { text-align: center; padding: 28px 14px; color: var(--muted,#6b7a99); }
+.pd-pager { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; }
+@media (max-width: 640px) { body { padding: 8px; } .pd { padding: 14px; } }
+"""
+
+_RPT_FLAT_CSS = """
+            .container { padding: 0 !important; max-width: none !important; margin: 0 !important; }
+            .filter-box { background: var(--card-bg); padding: 10px 14px !important; border-radius: 12px !important; box-shadow: 0 2px 10px rgba(13,71,161,.06) !important; border: 1px solid var(--border-color); margin-bottom: 12px !important; gap: 10px !important; }
+            .filter-group { gap: 3px !important; }
+            .filter-group label { font-size: 11px !important; font-weight: 800 !important; text-transform: uppercase; letter-spacing: .3px; }
+            .filter-group input, .filter-group select { height: 34px; padding: 0 10px !important; border-radius: 8px !important; font-size: 13px; }
+            .filter-group input:focus, .filter-group select:focus { border-color: var(--btn-color) !important; box-shadow: 0 0 0 3px rgba(15,76,129,.15); }
+            .btn-primary, .btn-secondary { height: 34px; padding: 0 14px !important; border-radius: 8px !important; font-size: 13px !important; font-weight: 700 !important; display: inline-flex !important; align-items: center; gap: 6px; box-sizing: border-box; }
+            .btn-primary:hover, .btn-secondary:hover { filter: brightness(1.1); }
+            .tabs { gap: 6px !important; margin-bottom: 12px !important; flex-wrap: wrap; }
+            .tab-link { padding: 0 14px !important; height: 32px; display: inline-flex; align-items: center; border-radius: 8px !important; font-size: 12.5px !important; font-weight: 700 !important; background: var(--card-bg) !important; color: var(--text-main) !important; border: 1px solid var(--border-color); }
+            .tab-link:hover { border-color: var(--btn-color); }
+            .tab-link.active { background: var(--btn-color) !important; color: #fff !important; border-color: var(--btn-color); }
+            .tab-link.cancelled-tab.active { background: #c0392b !important; border-color: #c0392b; }
+            .summary-cards { gap: 10px !important; margin-bottom: 12px !important; flex-wrap: wrap; }
+            .summary-card { padding: 9px 14px !important; border-radius: 10px !important; box-shadow: none !important; }
+            .summary-card-label { font-size: 11px !important; margin-bottom: 2px !important; }
+            .summary-card-value { font-size: 19px !important; }
+            .report-card { padding: 14px 16px !important; border-radius: 12px !important; box-shadow: 0 2px 10px rgba(13,71,161,.06) !important; }
+            .report-header { margin-bottom: 10px !important; padding-bottom: 8px !important; border-bottom: 1px solid var(--border-color) !important; }
+            .report-header h2, .report-header h3 { font-size: 16px !important; margin: 0 !important; }
+            .report-card table { font-size: 13px; }
+            .report-card th { padding: 7px 10px !important; background: var(--header-bg) !important; color: #fff !important; font-size: 12px !important; font-weight: 700; border-bottom: 0 !important; }
+            .report-card td { padding: 5px 10px !important; }
+            .report-card tbody tr:hover td { background: rgba(15,76,129,.05); }
+            @media print { .report-card th { background: #eee !important; color: #000 !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; border-bottom: 1px solid #000 !important; } .report-card td { border-bottom: .5px solid #999 !important; } }
+"""
+
+_STD_PAGE_CSS = """
+            body { padding: 0 !important; background: transparent !important; }
+            .container { max-width: 1100px !important; margin: 0 !important; --p:var(--primary,#0f4c81); --c:var(--card,#fff); --tx:var(--text,#1e293b); --mu:var(--muted,#64748b); --bd:var(--border,#e3eaf6); --soft:var(--primary-soft,rgba(13,71,161,.08)); color: var(--tx); }
+            .container .card { background: var(--c) !important; padding: 14px 16px !important; border-radius: 12px !important; border: 1px solid var(--bd); box-shadow: 0 2px 10px rgba(13,71,161,.06) !important; margin-bottom: 14px !important; }
+            .container h2 { color: var(--p) !important; font-size: 16px !important; margin: 0 0 8px !important; font-weight: 800; }
+            .back-link { margin-bottom: 8px !important; font-size: 13px; color: var(--p) !important; }
+            .stat { background: var(--soft) !important; color: var(--p) !important; padding: 2px 10px !important; border-radius: 8px !important; font-size: 12px !important; margin-left: 8px !important; vertical-align: middle; }
+            .tpl-grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)) !important; gap: 6px !important; margin: 6px 0 10px !important; }
+            .tpl-btn { background: var(--c) !important; border: 1px solid var(--bd) !important; color: var(--tx) !important; padding: 6px 9px !important; border-radius: 8px !important; font-size: 12px !important; }
+            .tpl-btn:hover { background: var(--soft) !important; border-color: var(--p) !important; }
+            textarea#mkt-msg { min-height: 84px !important; padding: 9px 10px !important; border: 1px solid var(--bd) !important; border-radius: 8px !important; font-size: 13px !important; background: var(--c); color: var(--tx); }
+            .hint { font-size: 11.5px !important; margin: 4px 0 8px !important; }
+            .action-row { gap: 6px !important; margin-top: 8px !important; }
+            .btn { height: 34px; padding: 0 14px !important; border-radius: 8px !important; font-size: 13px !important; font-weight: 700 !important; box-shadow: none; }
+            .btn:hover { filter: brightness(1.08); }
+            .btn-blue { background: var(--p) !important; }
+            .search-box { gap: 8px !important; margin-bottom: 10px !important; }
+            .search-box input { height: 34px; padding: 0 10px !important; border: 1px solid var(--bd) !important; border-radius: 8px !important; font-size: 13px !important; background: var(--c); color: var(--tx); outline: none; }
+            .search-box input:focus { border-color: var(--p) !important; box-shadow: 0 0 0 3px var(--soft); }
+            .search-box button { height: 34px; padding: 0 16px !important; border-radius: 8px !important; font-size: 13px; background: var(--p) !important; }
+            .container table { font-size: 13px; }
+            .container th { padding: 7px 10px !important; background: var(--p) !important; color: #fff !important; font-size: 12px !important; font-weight: 700; text-transform: none; }
+            .container td { padding: 6px 10px !important; border-bottom: 1px solid var(--bd) !important; }
+            .container tbody tr:hover td { background: var(--soft); }
+            .sel-bar { margin-bottom: 6px !important; font-size: 12.5px !important; }
+"""
+
+_ADM_CSS = """
+.adm { max-width: 1100px; }
+.adm-msg { background:#e8f5e9; color:#166534; border:1px solid #bbf7d0; padding:8px 12px; border-radius:8px; margin-bottom:12px; font-weight:600; font-size:13px; }
+.adm-msg.err { background:#fef2f2; color:#b91c1c; border-color:#fecaca; }
+.adm-card { background: var(--card,#fff); border:1px solid var(--border,#e3eaf6); border-radius:12px; padding:14px 16px; box-shadow:0 2px 10px rgba(13,71,161,.06); margin-bottom:14px; color: var(--text,#1e293b); }
+.adm-card h3 { margin:0 0 10px; color: var(--primary,#0d47a1); font-size:15px; font-weight:800; }
+.adm-add { display:grid; grid-template-columns: repeat(auto-fit, minmax(170px,1fr)); gap:10px 12px; align-items:end; }
+.adm label { display:block; font-size:11.5px; font-weight:800; text-transform:uppercase; letter-spacing:.3px; margin-bottom:3px; color: var(--text,#334155); }
+.adm input[type=text], .adm input[type=number] { height:34px; padding:4px 9px; border:1px solid var(--border,#cbd5e1); border-radius:8px; font-size:13px; width:100%; box-sizing:border-box; background: var(--card,#fff); color: var(--text,#1e293b); font-family:inherit; outline:none; }
+.adm input:focus { border-color: var(--primary,#0d47a1); box-shadow:0 0 0 3px var(--primary-soft,rgba(13,71,161,.15)); }
+.adm-btn { height:34px; padding:0 16px; border:0; border-radius:8px; background: var(--primary,#0d47a1); color:#fff; font-weight:800; font-size:13px; cursor:pointer; font-family:inherit; }
+.adm-btn:hover { filter:brightness(1.1); }
+.adm-btn.sm { height:30px; padding:0 12px; font-size:12px; }
+.adm-btn.del { background:#fff; color:#b91c1c; border:1px solid #fecaca; }
+.adm-btn.del[disabled] { opacity:.45; cursor:not-allowed; }
+.adm-table { width:100%; border-collapse:collapse; font-size:13px; }
+.adm-table th { background: var(--primary,#0d47a1); color:#fff; text-align:left; padding:8px 8px; font-size:12px; font-weight:700; }
+.adm-table td { padding:6px 8px; border-bottom:1px solid var(--border,#eef2f8); vertical-align:middle; }
+.adm-table tr:nth-child(even) td { background: var(--primary-soft,rgba(13,71,161,.03)); }
+.adm-table td input[type=text], .adm-table td input[type=number] { height:30px; }
+.adm-code { font-weight:800; color: var(--primary,#0d47a1); white-space:nowrap; }
+.adm-n { text-align:center; font-weight:700; }
+.adm-act { display:flex; gap:6px; align-items:center; margin:0; }
+.adm-empty { text-align:center; color: var(--muted,#64748b); padding:14px; }
+@media (max-width: 760px) { .adm-table { display:block; overflow-x:auto; } }
+"""
+
+_OS_SALES_PRICE = (
+    "(COALESCE(pat.price_override, t.price, 0) - COALESCE((SELECT o.out_price FROM outsource_orders o "
+    "WHERE o.patient_id = pat.patient_id AND o.test_id = pat.test_id AND o.status IN ('Sent','Received')), 0))"
+)
+
+_OS_CSS = _ADM_CSS + """
+.adm { max-width: 1250px; }
+.os-tabs { display:flex; gap:6px; flex-wrap:wrap; margin:0 0 12px; }
+.os-tab { display:inline-flex; align-items:center; gap:6px; height:32px; padding:0 14px; border:1px solid var(--border,#cbd5e1); border-radius:8px; background:var(--card,#fff); color:var(--text,#334155); font-size:12.5px; font-weight:700; text-decoration:none; }
+.os-tab:hover { border-color: var(--primary,#0d47a1); }
+.os-tab.on { background: var(--primary,#0d47a1); color:#fff; border-color: var(--primary,#0d47a1); }
+.os-tab b { background:rgba(0,0,0,.12); border-radius:10px; padding:0 7px; font-size:11px; line-height:18px; }
+.os-tab.on b { background:rgba(255,255,255,.25); }
+.os-bar { display:flex; gap:8px; flex-wrap:wrap; align-items:end; margin-bottom:10px; }
+.os-bar > div { min-width:150px; }
+.adm select, .adm input[type=date] { height:34px; padding:4px 8px; border:1px solid var(--border,#cbd5e1); border-radius:8px; font-size:13px; background:var(--card,#fff); color:var(--text,#1e293b); box-sizing:border-box; max-width:100%; font-family:inherit; }
+.adm-table td select, .adm-table td input[type=date] { height:30px; width:100%; }
+.os-cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(165px,1fr)); gap:10px; margin-bottom:12px; }
+.os-stat { background:var(--card,#fff); border:1px solid var(--border,#e3eaf6); border-radius:10px; padding:10px 12px; }
+.os-stat span { display:block; font-size:11px; font-weight:800; text-transform:uppercase; letter-spacing:.3px; color:var(--muted,#64748b); }
+.os-stat b { font-size:19px; color:var(--primary,#0d47a1); }
+.os-stat.bad b { color:#b91c1c; }
+.os-pill { display:inline-block; padding:1px 9px; border-radius:10px; font-size:11px; font-weight:800; }
+.os-pill.w { background:#fef3c7; color:#92400e; }
+.os-pill.r { background:#fee2e2; color:#b91c1c; }
+.os-pill.g { background:#dcfce7; color:#166534; }
+.os-pill.x { background:#e5e7eb; color:#475569; }
+.os-sub { font-size:11.5px; color:var(--muted,#64748b); }
+.adm-table th.adm-num, .adm-table td.adm-num { text-align:right; white-space:nowrap; }
+.adm-table th.adm-n, .adm-table td.adm-n { text-align:center; }
+.adm-table td.adm-num, .adm-table th.adm-num { padding-right:14px; }
+.os-wrap { overflow-x:auto; }
+.os-com { width:105px; text-align:right; }
+.os-split { display:grid; grid-template-columns:minmax(0,1fr) 320px; gap:14px; align-items:start; }
+@media (max-width: 900px) { .os-split { grid-template-columns:1fr; } }
+.os-bill { background:var(--card,#fff); border:1px solid var(--border,#e3eaf6); border-radius:12px; padding:14px 16px; position:sticky; top:10px; box-shadow:0 2px 10px rgba(13,71,161,.06); }
+.os-bill h3 { margin:0 0 8px; color:var(--primary,#0d47a1); font-size:15px; font-weight:800; }
+.os-bl { display:flex; justify-content:space-between; gap:10px; padding:5px 0; font-size:13px; border-bottom:1px dashed var(--border,#e3eaf6); }
+.os-bl.big { font-size:15px; font-weight:800; border-bottom:0; padding-top:9px; }
+.os-bl.ok span:last-child { color:#166534; font-weight:800; }
+.os-bl.pay span:last-child { color:#b91c1c; font-weight:800; }
+#osItems { font-size:12.5px; margin-bottom:6px; }
+#osItems div { display:flex; justify-content:space-between; gap:8px; padding:2px 0; }
+.os-bal { font-weight:800; color:var(--primary,#0d47a1); }
+.os-pt { display:flex; gap:16px; flex-wrap:wrap; align-items:center; margin-bottom:10px; font-size:13px; }
+.os-pt b { font-size:15px; }
+.adm-btn.ghost, a.adm-btn.ghost { background:var(--card,#fff); color:var(--primary,#0d47a1); border:1px solid var(--border,#cbd5e1); text-decoration:none; display:inline-flex; align-items:center; }
+.adm-btn.ok { background:#16a34a; }
+"""
+
+_OS_ORDER_SQL = (
+    "SELECT o.*, l.name AS lab_name, t.test_name, t.specimen, "
+    "p.title AS p_title, p.name AS p_name, COALESCE(p.age_years, p.age) AS p_age, p.gender AS p_gender, p.phone AS p_phone, "
+    "COALESCE(p.is_cancelled, 0) AS cancelled "
+    "FROM outsource_orders o "
+    "JOIN out_labs l ON l.id = o.out_lab_id "
+    "JOIN tests t ON t.id = o.test_id "
+    "JOIN patients p ON p.id = o.patient_id "
+)
+
+_SIG_DATA_URI_CACHE = {}
+
+_PATIENT_CHILD_DELETES = (
+    "DELETE FROM report_results WHERE report_id IN (SELECT id FROM reports WHERE patient_id = ?)",
+    "DELETE FROM results WHERE patient_id = ?",
+    "DELETE FROM reports WHERE patient_id = ?",
+    "DELETE FROM patient_parameter_results WHERE patient_id = ?",
+    "DELETE FROM patient_assigned_tests WHERE patient_id = ?",
+    "DELETE FROM share_links WHERE patient_id = ?",
+    "DELETE FROM report_qr_tokens WHERE patient_id = ?",
+    "DELETE FROM patient_report_bundle_tokens WHERE patient_id = ?",
+    "DELETE FROM bill_payments WHERE patient_id = ?",
+    "DELETE FROM bill_accounts WHERE patient_id = ?",
+    "DELETE FROM outsource_orders WHERE patient_id = ?",
+)
+
+def _phone_key(raw):
+    """Digits of a phone-like text for matching. Full numbers are reduced to their
+    last 9 digits so 0771234567, 077 123 4567, +94771234567 and 94771234567 all
+    match each other. Returns '' when the text is not phone-like."""
+    t = str(raw or "").strip()
+    if not t or not re.fullmatch(r"[\d\s+\-()]+", t):
+        return ""
+    d = re.sub(r"\D", "", t)
+    if len(d) < 3:
+        return ""
+    return d[-9:] if len(d) >= 9 else d
+
+def _phone_sql_clause(col, raw):
+    """(' OR <normalised phone col> LIKE ?', '%key%') or ('', None)."""
+    k = _phone_key(raw)
+    if not k:
+        return "", None
+    return " OR " + _PHONE_SQL.format(c=col) + " LIKE ?", "%" + k + "%"
+
+def _ref_id(text):
+    """Patient id when the text is a reference number (KOL-0004, PRI-0004, optionally
+    followed by '|...' from a barcode scanner); otherwise None."""
+    m_ = re.match(r"^(?:PRI|%s)-0*(\d+)(?:\||$)" % re.escape(REF_PREFIX), str(text or "").strip(), re.I)
+    return int(m_.group(1)) if m_ else None
+
+def _norm_scan(text) -> str:
+    """Search text from a barcode scanner ('KOL-0004|Mr. X|34Y|...') -> '4'
+    (the patient id). Old PRI- references still work. Anything else is
+    returned unchanged (stripped)."""
+    t = str(text or "").strip()
+    m_ = re.match(r"^(?:PRI|%s)-0*(\d+)(?:\||$)" % re.escape(REF_PREFIX), t, re.I)
+    return m_.group(1) if m_ else t
+
+def _in_chunks(ids, n=400):
+    ids = [int(i) for i in ids if i is not None]
+    for i in range(0, len(ids), n):
+        yield ids[i:i + n]
+
+def _prefetch_ref_ranges(cursor, param_ids):
+    """{param_id: [rows]} for many parameters in ONE query per chunk (instead of
+    one query per parameter). Returns None on any problem -> callers fall back
+    to the normal per-parameter queries."""
+    try:
+        out = {}
+        for ch in _in_chunks(param_ids):
+            cursor.execute(
+                "SELECT param_id, id, gender, age_from_days, age_to_days, low, high FROM param_ref_ranges "
+                "WHERE param_id IN (%s)" % ",".join("?" * len(ch)), tuple(ch))
+            for r in cursor.fetchall():
+                out.setdefault(r["param_id"], []).append(r)
+        return out
+    except Exception:
+        return None
+
+def _prefetch_param_results(cursor, patient_id, test_id):
+    """{parameter_id: row(result_value, is_bold)} for one patient+test in ONE query."""
+    try:
+        cursor.execute(
+            "SELECT parameter_id, result_value, COALESCE(is_bold, 0) AS is_bold FROM patient_parameter_results "
+            "WHERE patient_id = ? AND test_id = ?", (patient_id, test_id))
+        out = {}
+        for r in cursor.fetchall():
+            out.setdefault(r["parameter_id"], r)
+        return out
+    except Exception:
+        return None
+
+def _prefetch_tp_info(cursor, param_ids):
+    """{id: row(u, r, b)} unit / template range / default bold for many parameters."""
+    try:
+        out = {}
+        for ch in _in_chunks(param_ids):
+            cursor.execute(
+                "SELECT id, COALESCE(unit,'') AS u, COALESCE(ref_range,'') AS r, COALESCE(is_bold, 0) AS b "
+                "FROM test_parameters WHERE id IN (%s)" % ",".join("?" * len(ch)), tuple(ch))
+            for r in cursor.fetchall():
+                out[r["id"]] = r
+        return out
+    except Exception:
+        return None
+
+def _lk_norm(value) -> str:
+    return " ".join(str(value or "").split())
+
+def _lk_ensure_table(cursor):
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS test_lookups (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            kind TEXT NOT NULL,
+            name TEXT NOT NULL,
+            code TEXT DEFAULT '',
+            sort_order INTEGER DEFAULT 0,
+            UNIQUE(kind, name COLLATE NOCASE)
+        )
+    """)
+
+def _lk_canon(cursor, kind, value, create=True) -> str:
+    """The standard spelling for a typed/stored value (adds it to the list if new)."""
+    n = _lk_norm(value)
+    if not n:
+        return ""
+    n = _LOOKUP_ALIASES.get(kind, {}).get(n.lower(), n)
+    cursor.execute("SELECT name FROM test_lookups WHERE kind = ? AND name = ? COLLATE NOCASE", (kind, n))
+    row = cursor.fetchone()
+    if row:
+        return row[0]
+    if create:
+        cursor.execute("INSERT INTO test_lookups (kind, name) VALUES (?, ?)", (kind, n))
+    return n
+
+def _lk_resolve(cursor, kind, chosen, new_text) -> str:
+    """Value for a form that has a dropdown + an '+ Add new' text box."""
+    chosen = str(chosen or "").strip()
+    new_text = _lk_norm(new_text)
+    if chosen == "__new__" or (not chosen and new_text):
+        return _lk_canon(cursor, kind, new_text)
+    return _lk_canon(cursor, kind, chosen)
+
+def _lk_sync(cursor):
+    """Make tests.department / tests.specimen match the standard list
+    (case, spaces, Hematology->Haematology) and add anything missing to the list."""
+    _lk_ensure_table(cursor)
+    for kind in _LOOKUP_KINDS:
+        cursor.execute(
+            f"SELECT {kind}, COUNT(*) FROM tests WHERE {kind} IS NOT NULL AND TRIM({kind}) != '' GROUP BY {kind}")
+        for raw, _n in cursor.fetchall():
+            canon = _lk_canon(cursor, kind, raw)
+            if canon and canon != raw:
+                cursor.execute(f"UPDATE tests SET {kind} = ? WHERE {kind} = ?", (canon, raw))
+
+def _lk_select_html(cursor, kind, current, field_name) -> str:
+    """Dropdown of the standard list + '+ Add new...' (shows a text box)."""
+    cursor.execute("SELECT name FROM test_lookups WHERE kind = ? ORDER BY sort_order, LOWER(name)", (kind,))
+    names = [r[0] for r in cursor.fetchall()]
+    cur = _lk_canon(cursor, kind, current, create=False)
+    if cur and cur not in names:
+        names.append(cur)
+    label = _LOOKUP_KINDS.get(kind, kind).lower()
+    opts = f'<option value="">-- Select {html.escape(label)} --</option>'
+    for n in names:
+        opts += f'<option value="{html.escape(n, quote=True)}"{" selected" if n == cur else ""}>{html.escape(n)}</option>'
+    opts += '<option value="__new__">+ Add new ' + html.escape(label) + '...</option>'
+    return (
+        '<div style="flex:1; min-width:0;">'
+        f'<select name="{field_name}" style="width:100%;" onchange="var i=this.parentNode.querySelector(\'.lk-new\');'
+        f'i.style.display=(this.value===\'__new__\')?\'block\':\'none\';if(this.value===\'__new__\')i.focus();">{opts}</select>'
+        f'<input type="text" name="{field_name}_new" class="lk-new" placeholder="New {html.escape(label)} name" '
+        'style="display:none; width:100%; margin-top:6px;" autocomplete="off">'
+        '</div>'
+    )
+
+def _user_banner_html(request: Request) -> str:
+    code = (request.query_params.get("msg") or request.query_params.get("error") or "").strip()
+    kind_msg = USER_MESSAGES.get(code)
+    if not kind_msg:
+        return ""
+    kind, text = kind_msg
+    icon = "fa-circle-check" if kind == "ok" else "fa-circle-exclamation"
+    return f'<div class="mu-banner {kind}"><i class="fa-solid {icon}"></i> {html.escape(text)}</div>'
+
+def _perm_picker_html(selected: set, role_select_id: str) -> str:
+    """Tick-box picker listing every permission in the system."""
+    selected = set(selected or ())
+    known = set()
+    groups_html = ""
+    groups = list(PERMISSION_GROUPS)
+    listed = {k for _t, _i, items in groups for (k, _ic, _d) in items}
+    extra = [(k, "fa-key", "") for k in PERMISSIONS if k not in listed]
+    if extra:
+        groups.append(("Other", "fa-key", extra))
+    for title, g_icon, items in groups:
+        items_html = ""
+        for key, icon, desc in items:
+            if key not in PERMISSIONS:
+                continue
+            known.add(key)
+            on = key in selected
+            items_html += (
+                f'<label class="pp-item{" on" if on else ""}">'
+                f'<input type="checkbox" name="permissions" value="{html.escape(key)}"{" checked" if on else ""}>'
+                f'<span class="pp-ic"><i class="fa-solid {icon}"></i></span>'
+                f'<span class="pp-tx"><b>{html.escape(PERMISSIONS[key])}</b><small>{desc}</small></span>'
+                f'<span class="pp-tick"><i class="fa-solid fa-check"></i></span></label>'
+            )
+        if not items_html:
+            continue
+        groups_html += (
+            f'<div class="pp-group"><div class="pp-gh"><span><i class="fa-solid {g_icon}"></i> {html.escape(title)}</span>'
+            f'<button type="button" class="pp-link" data-group-all>All</button></div>'
+            f'<div class="pp-grid">{items_html}</div></div>'
+        )
+    preset_btns = "".join(
+        f'<button type="button" class="pp-btn" data-preset="{html.escape(",".join(v))}">{html.escape(n)}</button>'
+        for n, v in PERMISSION_PRESETS.items()
+    )
+    return (
+        f'<div class="perm-picker" data-role-select="{html.escape(role_select_id)}">'
+        f'<div class="pp-tools"><span class="pp-lab">Quick presets:</span>{preset_btns}'
+        '<button type="button" class="pp-btn all" data-all>Select all</button>'
+        '<button type="button" class="pp-btn clr" data-clear>Clear</button>'
+        '<span class="pp-count"><b data-count>0</b> selected</span></div>'
+        '<div class="pp-owner"><i class="fa-solid fa-crown"></i> Owner role has full access - these ticks are ignored.</div>'
+        f'{groups_html}</div>'
+    )
+
+def _invalidate_user_sessions(username: str, keep_token: str = "") -> None:
+    """Sign the user out everywhere (used after a password change)."""
+    uname = (username or "").strip().lower()
+    if not uname:
+        return
+    try:
+        with _SESSIONS_LOCK:
+            for tok in [t for t, e in SESSIONS.items()
+                        if str(e.get("username", "")).strip().lower() == uname and t != keep_token]:
+                SESSIONS.pop(tok, None)
+    except Exception:
+        pass
+    try:
+        conn = get_db_connection()
+        cur = conn.cursor()
+        if keep_token:
+            cur.execute("DELETE FROM sessions WHERE LOWER(TRIM(username)) = ? AND token != ?", (uname, keep_token))
+        else:
+            cur.execute("DELETE FROM sessions WHERE LOWER(TRIM(username)) = ?", (uname,))
+        conn.commit()
+        conn.close()
+    except Exception:
+        pass
+
+def _user_row_val(u, key, default=""):
+    try:
+        return u[key] if key in u.keys() and u[key] is not None else default
+    except Exception:
+        return default
+
+def _can_manage_users_req(request: Request) -> bool:
+    return bool(user_can(request, "manage_users") or user_can(request, "can_manage_users"))
+
+@app.post("/change-user-password/{user_id}")
+async def change_user_password(user_id: int, request: Request):
+    if not _can_manage_users_req(request):
+        return render_locked_page("Manage Users")
+
+    form_data = await request.form()
+    new_pw = str(form_data.get("new_password", ""))
+    confirm = form_data.get("confirm_password")
+    back_edit = request.query_params.get("back") == "edit"
+
+    def back(code, ok=False):
+        base = f"/edit-user/{user_id}" if back_edit and not ok else "/manage-users"
+        key = "msg" if ok else "error"
+        return RedirectResponse(url=f"{base}?{key}={code}", status_code=303)
+
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    cursor.execute("SELECT username FROM users WHERE id = ?", (user_id,))
+    target = cursor.fetchone()
+    if not target:
+        conn.close()
+        return back("user_not_found")
+    target_username = str(_user_row_val(target, "username", "")).strip()
+    if target_username.lower() == PROTECTED_ADMIN_USERNAME:
+        conn.close()
+        return back("admin_protected")
+    if len(new_pw) < MIN_PASSWORD_LEN:
+        conn.close()
+        return back("weak_password")
+    if confirm is not None and str(confirm) != new_pw:
+        conn.close()
+        return back("password_mismatch")
+
+    cursor.execute("UPDATE users SET password = ? WHERE id = ?", (hash_password(new_pw), user_id))
+    conn.commit()
+    conn.close()
+    # Keep the admin's own session if they changed their own password.
+    me = (request.cookies.get("username", "") or "").strip().lower()
+    keep = (request.cookies.get("session_token", "") or "") if me == target_username.lower() else ""
+    _invalidate_user_sessions(target_username, keep_token=keep)
+    FAILED_LOGINS.pop((request.client.host if request.client else "unknown", target_username), None)
+    return back("password_changed", ok=True)
+
+def _delete_user_impl(user_id: int, request: Request):
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    cursor.execute("SELECT username FROM users WHERE id = ?", (user_id,))
+    target = cursor.fetchone()
+    if not target:
+        conn.close()
+        return RedirectResponse(url="/manage-users?error=user_not_found", status_code=303)
+    target_username = str(_user_row_val(target, "username", "")).strip()
+    if target_username.lower() == PROTECTED_ADMIN_USERNAME:
+        conn.close()
+        return RedirectResponse(url="/manage-users?error=cannot_delete_admin", status_code=303)
+    current_username = (request.cookies.get("username", "") or "").strip()
+    if current_username and target_username.lower() == current_username.lower():
+        conn.close()
+        return RedirectResponse(url="/manage-users?error=cannot_delete_self", status_code=303)
+    cursor.execute("DELETE FROM users WHERE id = ?", (user_id,))
+    conn.commit()
+    conn.close()
+    _invalidate_user_sessions(target_username)
+    return RedirectResponse(url="/manage-users?msg=user_deleted", status_code=303)
+
+@app.post("/delete-user/{user_id}")
+async def delete_user_post(user_id: int, request: Request):
+    """Delete a user. POST only (a GET link could be triggered by any page
+    the admin visits). Needs database-verified manage-users permission and
+    refuses to delete the primary admin or the caller's own account."""
+    if not _can_manage_users_req(request):
+        return render_locked_page("Manage Users")
+    return _delete_user_impl(user_id, request)
+
+def _ensure_price_history_table(cursor) -> None:
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS test_price_history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            test_id INTEGER NOT NULL,
+            old_price REAL,
+            new_price REAL,
+            changed_by TEXT,
+            changed_at TEXT
+        )
+    """)
+
+def _render_pricelist_page(request: Request):
+    import json as _json
+    can_edit = bool(user_can(request, "manage_tests") or user_can(request, "add_test"))
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute(
+            "SELECT id, COALESCE(test_code, ''), COALESCE(test_name, ''), COALESCE(department, ''), "
+            "COALESCE(specimen, ''), COALESCE(price, 0) FROM tests "
+            "ORDER BY LOWER(COALESCE(department, '')), LOWER(test_name)"
+        )
+        rows = cursor.fetchall()
+    finally:
+        conn.close()
+    data = [{"id": r[0], "code": str(r[1]).strip(), "name": str(r[2]).strip(),
+             "dept": (str(r[3]).strip() or "General"), "spec": str(r[4]).strip(),
+             "price": float(r[5] or 0)} for r in rows]
+    payload = _json.dumps(data).replace("</", "<\\/")
+    page = _PRICELIST_TEMPLATE
+    page = page.replace("__DATA__", payload)
+    page = page.replace("__CAN_EDIT__", "true" if can_edit else "false")
+    page = page.replace("__TODAY__", now_colombo().strftime("%d/%m/%Y"))
+    return HTMLResponse(page)
+
+@app.post("/api/update-test-prices")
+async def api_update_test_prices(request: Request):
+    if not (user_can(request, "manage_tests") or user_can(request, "add_test")):
+        return JSONResponse({"ok": False, "error": "You do not have permission to change prices."}, status_code=403)
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"ok": False, "error": "Invalid request."}, status_code=400)
+    changes = body.get("changes") if isinstance(body, dict) else None
+    freeze = bool(body.get("freeze_existing")) if isinstance(body, dict) else False
+    if not isinstance(changes, list) or not changes:
+        return JSONResponse({"ok": False, "error": "No changes to save."}, status_code=400)
+    if len(changes) > 2000:
+        return JSONResponse({"ok": False, "error": "Too many changes at once."}, status_code=400)
+
+    clean = []
+    for ch in changes:
+        try:
+            tid = int(ch.get("id"))
+            price = round(float(ch.get("price")), 2)
+        except (TypeError, ValueError, AttributeError):
+            return JSONResponse({"ok": False, "error": "Invalid price value."}, status_code=400)
+        if not (price == price) or price < 0 or price > 10_000_000:
+            return JSONResponse({"ok": False, "error": "Prices must be between 0 and 10,000,000."}, status_code=400)
+        clean.append((tid, price))
+
+    user = (request.cookies.get("username", "") or "").strip()
+    now_iso = now_colombo().isoformat(timespec="seconds")
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    updated = 0
+    try:
+        _ensure_price_history_table(cursor)
+        try:
+            _ensure_package_tables(cursor)   # guarantees patient_assigned_tests.price_override
+        except Exception:
+            pass
+        for tid, price in clean:
+            cursor.execute("SELECT COALESCE(price, 0) FROM tests WHERE id = ?", (tid,))
+            row = cursor.fetchone()
+            if not row:
+                continue
+            old = float(row[0] or 0)
+            if abs(old - price) < 0.005:
+                continue
+            if freeze:
+                # Keep earlier patients at the price they were registered with.
+                cursor.execute(
+                    "UPDATE patient_assigned_tests SET price_override = ? "
+                    "WHERE test_id = ? AND price_override IS NULL", (old, tid))
+            cursor.execute("UPDATE tests SET price = ? WHERE id = ?", (price, tid))
+            cursor.execute(
+                "INSERT INTO test_price_history (test_id, old_price, new_price, changed_by, changed_at) VALUES (?, ?, ?, ?, ?)",
+                (tid, old, price, user, now_iso))
+            updated += 1
+        conn.commit()
+    except Exception as exc:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        conn.close()
+        return JSONResponse({"ok": False, "error": f"Could not save prices: {exc}"}, status_code=500)
+    conn.close()
+    return JSONResponse({"ok": True, "updated": updated})
+
+def _render_test_count_page(request: Request):
+    import json as _json
+    qp = request.query_params
+    preset = (qp.get("preset") or "").strip()
+    start_date = (qp.get("start_date") or "").strip()
+    end_date = (qp.get("end_date") or "").strip()
+    doctor = (qp.get("doctor") or "all").strip() or "all"
+    center = (qp.get("center") or "all").strip() or "all"
+    today = now_colombo().date()
+    if not preset and not start_date and not end_date:
+        preset = "this_month"
+        start_date, end_date = today.replace(day=1).isoformat(), today.isoformat()
+    if preset == "all":
+        start_date = end_date = ""
+
+    where = "WHERE (p.is_cancelled IS NULL OR p.is_cancelled = 0)"
+    params = []
+    if start_date and end_date:
+        where += " AND date(p.created_at) BETWEEN ? AND ?"
+        params += [start_date, end_date]
+    if doctor != "all":
+        where += " AND p.doctor = ?"
+        params.append(doctor)
+    if center != "all":
+        where += " AND COALESCE(p.center, p.collecting_center) = ?"
+        params.append(center)
+
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    rows, doctors, centers, error = [], [], [], ""
+    try:
+        cursor.execute("SELECT code, name FROM doctors ORDER BY name")
+        doctors = [[str(r[0]), str(r[1] or r[0])] for r in cursor.fetchall()]
+        cursor.execute("""
+            SELECT DISTINCT COALESCE(p.center, p.collecting_center) FROM patients p
+            WHERE COALESCE(p.center, p.collecting_center) IS NOT NULL ORDER BY 1
+        """)
+        centers = [str(r[0]) for r in cursor.fetchall() if r[0]]
+        cursor.execute(f"""
+            SELECT t.id, COALESCE(t.test_code, ''), t.test_name, COALESCE(t.department, ''),
+                   COALESCE(pat.price_override, t.price, 0),
+                   p.id, p.title, p.name, p.age_years, p.gender, p.phone, p.created_at, p.manual_bill_no,
+                   COALESCE(d.name, p.doctor, 'Not Specified'),
+                   COALESCE(p.center, p.collecting_center, 'Main Branch'),
+                   CASE WHEN pat.saved_at IS NOT NULL THEN 1 ELSE 0 END
+            FROM patients p
+            JOIN patient_assigned_tests pat ON pat.patient_id = p.id
+            JOIN tests t ON t.id = pat.test_id
+            LEFT JOIN doctors d ON d.code = p.doctor
+            {where}
+            ORDER BY p.created_at DESC, p.id DESC
+        """, params)
+        for r in cursor.fetchall():
+            created = str(r[11] or "").replace("T", " ")
+            pid = int(r[5])
+            ref = f"{REF_PREFIX}-{pid:04d}" + (f" / {r[12]}" if r[12] else "")
+            rows.append({
+                "tid": r[0], "code": str(r[1]).strip(), "test": str(r[2] or "").strip(),
+                "dept": str(r[3]).strip() or "General", "price": float(r[4] or 0),
+                "pid": pid, "ref": ref, "patient": f"{r[6] or ''} {r[7] or ''}".strip(),
+                "age": r[8] if r[8] not in (None, "") else "", "gender": str(r[9] or ""), "phone": str(r[10] or ""),
+                "date": created[:10], "time": created[11:16],
+                "doctor": str(r[13] or ""), "center": str(r[14] or ""), "done": int(r[15] or 0),
+            })
+    except Exception as exc:
+        error = str(exc)
+    finally:
+        conn.close()
+
+    payload = _json.dumps({"rows": rows, "doctors": doctors, "centers": centers,
+                           "f": {"preset": preset, "start": start_date, "end": end_date, "doctor": doctor, "center": center},
+                           "error": error, "today": today.isoformat()}).replace("</", "<\\/")
+    return HTMLResponse(_TESTCOUNT_TEMPLATE.replace("__DATA__", payload))
+
+def _pd_fmt_dt(raw):
+    """Turns a stored created_at value into ('01 Dec 2026', '03:10 AM').
+    Shows the stored wall-clock time as-is (no timezone conversion) and
+    falls back to the raw text if it cannot be parsed."""
+    text = str(raw or "").strip()
+    if not text:
+        return "N/A", ""
+    try:
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        return dt.strftime("%d %b %Y"), dt.strftime("%I:%M %p")
+    except Exception:
+        pass
+    parts = text.replace("T", " ").split()
+    return (parts[0] if parts else text), (parts[1][:5] if len(parts) > 1 else "")
+
+def _pd_tabs(active):
+    """The Active Patients / Cancel Bills tab switcher (same links as before)."""
+    a_on = " is-on" if active == "active" else ""
+    c_on = " is-on" if active == "cancel" else ""
+    return (
+        '<div class="pd-tabs">'
+        f'<a class="pd-tab{a_on}" href="/patients-dashboard"><i class="fa-solid fa-users"></i> Active Patients</a>'
+        f'<a class="pd-tab pd-tab-danger{c_on}" href="/patients-dashboard?tab=cancel_bills"><i class="fa-solid fa-ban"></i> Cancel Bills</a>'
+        '</div>'
+    )
+
+def _render_bill_test_management_page(conn, cursor, search, msg, can_bill=False):
+    """Bill & Test Management page (Add Tests / Remove Tests / Cancel Registration).
+    Runs inside the shared app shell, so colours come from the shell theme
+    (Classic Blue / Dark / Emerald) through --sk-head; nothing here changes
+    other pages. The patient queue is always visible on the left; the three
+    actions are tabs on the right once a patient is selected."""
+    conn.close()
+    msg_html = (f'<div class="bm-banner info">{html.escape(str(msg))}</div>' if msg else '')
+    page = r"""<!DOCTYPE html>
+<html><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bill &amp; Test Management</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+<style>
+.bm{--ac:var(--sk-head,#0d47a1);--ac-soft:color-mix(in srgb,var(--ac) 9%,#fff);--ac-mid:color-mix(in srgb,var(--ac) 22%,#fff);--tx:#1e293b;--mu:#64748b;--bd:#dbe4f0;--ok:#15803d;--warn:#b45309;--bad:#dc2626;color:var(--tx);font-family:inherit}
+.bm *{box-sizing:border-box}
+.bm-hidden{display:none!important}
+.bm-sub{margin:0 0 14px;color:var(--mu);font-size:13px}
+.bm-layout{display:grid;grid-template-columns:minmax(270px,320px) minmax(0,1fr);gap:16px;align-items:start}
+.bm-card{background:#fff;border:1px solid var(--bd);border-radius:14px;padding:16px 18px;box-shadow:0 2px 10px rgba(15,40,90,.06)}
+.bm-card h2{margin:0 0 4px;font-size:15px;font-weight:800;display:flex;align-items:center;gap:8px}
+.bm-card h2 i{color:var(--ac)}
+.bm-queue{position:sticky;top:12px;display:flex;flex-direction:column;max-height:calc(100vh - 110px)}
+.bm-search{display:flex;gap:6px;margin:8px 0 10px}
+.bm-search input,.bm-field input,.bm-field textarea{width:100%;border:1px solid #cbd5e1;border-radius:9px;padding:10px 12px;font-size:13.5px;font-family:inherit;background:#fff;color:var(--tx);outline:none}
+.bm-search input:focus,.bm-field input:focus,.bm-field textarea:focus{border-color:var(--ac);box-shadow:0 0 0 3px var(--ac-mid)}
+.bm-field{margin-bottom:12px}.bm-field label{display:block;font-size:12px;font-weight:700;margin-bottom:5px;color:var(--mu)}.bm-field textarea{min-height:70px;resize:vertical}
+.bm-btn{border:0;border-radius:9px;padding:9px 14px;font-weight:700;font-size:13px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:7px;font-family:inherit;white-space:nowrap;transition:filter .15s,transform .05s}
+.bm-btn:hover:not(:disabled){filter:brightness(.95)}.bm-btn:active:not(:disabled){transform:translateY(1px)}.bm-btn:disabled{opacity:.5;cursor:not-allowed}
+.bm-primary{background:var(--ac);color:#fff}.bm-soft{background:var(--ac-soft);color:var(--ac);border:1px solid var(--ac-mid)}
+.bm-green{background:#dcfce7;color:#166534}.bm-orange{background:#ffedd5;color:#9a3412}.bm-red{background:#fee2e2;color:#b91c1c}.bm-solid-red{background:var(--bad);color:#fff}
+.bm-list{overflow-y:auto;display:flex;flex-direction:column;gap:7px;padding:2px;min-height:60px}
+.bm-qi{width:100%;text-align:left;border:1px solid var(--bd);border-radius:10px;padding:10px 11px;background:#fff;cursor:pointer;color:var(--tx);font-family:inherit;transition:border-color .15s,background .15s}
+.bm-qi:hover{border-color:var(--ac);background:var(--ac-soft)}.bm-qi.sel{border:2px solid var(--ac);background:var(--ac-soft);padding:9px 10px}
+.bm-qi-top,.bm-qi-bot{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.bm-qi-name{font-size:13px;font-weight:800}.bm-qi-ref{font-size:11px;font-weight:800;color:var(--ac);white-space:nowrap}
+.bm-qi-meta{font-size:11px;color:var(--mu);margin:3px 0 6px}.bm-qi-bot{font-size:11.5px;font-weight:700}
+.bm-chip{display:inline-block;border-radius:20px;padding:3px 9px;font-size:10.5px;font-weight:800;background:#e2e8f0;color:#475569}
+.bm-chip.paid{background:#dcfce7;color:#166534}.bm-chip.partial{background:#fef3c7;color:#92400e}.bm-chip.due{background:#fee2e2;color:#991b1b}.bm-chip.overpaid{background:#ffedd5;color:#9a3412}.bm-chip.lock{background:#e2e8f0;color:#475569}
+.bm-empty{text-align:center;color:var(--mu);padding:26px 10px;font-size:13px}
+.bm-placeholder{text-align:center;padding:60px 20px;color:var(--mu)}.bm-placeholder i{font-size:38px;color:var(--ac-mid);display:block;margin-bottom:12px}.bm-placeholder b{display:block;color:var(--tx);font-size:16px;margin-bottom:4px}
+.bm-main{display:flex;flex-direction:column;gap:14px;min-width:0}
+.bm-phead{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.bm-avatar{width:44px;height:44px;border-radius:12px;background:var(--ac-soft);color:var(--ac);display:grid;place-items:center;font-size:18px;border:1px solid var(--ac-mid)}
+.bm-phead h2{margin:0;font-size:17px}.bm-meta{font-size:12px;color:var(--mu);margin-top:3px}
+.bm-stats{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:9px;margin-top:14px}
+.bm-stat{background:var(--ac-soft);border:1px solid var(--ac-mid);border-radius:10px;padding:9px 11px}
+.bm-stat span{display:block;font-size:10.5px;font-weight:700;color:var(--mu);text-transform:uppercase;letter-spacing:.3px}.bm-stat b{display:block;font-size:14.5px;margin-top:3px;font-variant-numeric:tabular-nums}
+.bm-stat.hot{background:#fff7ed;border-color:#fdba74}.bm-stat.hot b{color:#9a3412}
+.bm-banner{border-radius:10px;padding:11px 14px;font-size:13px;font-weight:600;display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px;border:1px solid}
+.bm-banner.info{background:#eff6ff;border-color:#bfdbfe;color:#1e40af}.bm-banner.warn{background:#fff7ed;border-color:#fdba74;color:#9a3412}.bm-banner.err{background:#fef2f2;border-color:#fecaca;color:#991b1b}
+.bm-banner a{color:inherit;text-decoration:underline;font-weight:800}
+.bm-tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-bottom:16px}
+.bm-tab{--tc:#15803d;border:2px solid color-mix(in srgb,var(--tc) 30%,#fff);background:color-mix(in srgb,var(--tc) 7%,#fff);color:var(--tc);border-radius:12px;padding:13px 14px;font-weight:800;font-size:14px;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:9px;font-family:inherit;transition:all .15s;position:relative}
+.bm-tab i{font-size:16px}.bm-tab.remove{--tc:#c2410c}.bm-tab.cancel{--tc:#dc2626}
+.bm-tab:hover{border-color:var(--tc);transform:translateY(-1px)}
+.bm-tab.on{background:var(--tc);color:#fff;border-color:var(--tc);box-shadow:0 6px 16px color-mix(in srgb,var(--tc) 40%,transparent)}
+.bm-tab.on::after{content:"";position:absolute;left:50%;bottom:-9px;transform:translateX(-50%);border:8px solid transparent;border-top-color:var(--tc);border-bottom:0}
+.bm-tab .cnt{background:rgba(0,0,0,.14);border-radius:20px;padding:1px 9px;font-size:11.5px}
+.bm-sec{font-size:12px;font-weight:800;color:var(--mu);text-transform:uppercase;letter-spacing:.4px;margin:2px 0 8px;display:flex;align-items:center;gap:8px}
+.bm-cur{display:flex;flex-wrap:wrap;gap:7px;margin-bottom:16px}
+.bm-cur span{background:var(--ac-soft);border:1px solid var(--ac-mid);border-radius:20px;padding:5px 11px;font-size:12px;font-weight:700;display:inline-flex;gap:7px;align-items:center}
+.bm-cur span em{font-style:normal;color:var(--mu);font-weight:600}
+.bm-row.picked{border:2px solid #16a34a;background:#f0fdf4}
+.bm-staged{margin-top:14px;border:2px solid #16a34a;background:#f0fdf4;border-radius:12px;padding:13px 15px}
+.bm-staged h4{margin:0 0 8px;font-size:14px;color:#166534;display:flex;align-items:center;gap:8px}
+.bm-staged .it{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:5px 0;border-bottom:1px dashed #bbf7d0;font-size:13px}
+.bm-staged .it button{border:0;background:none;color:#b91c1c;cursor:pointer;font-size:14px}
+.bm-staged .tot{display:flex;justify-content:space-between;font-weight:800;padding-top:8px;font-size:13.5px}
+.bm-staged .act{display:flex;justify-content:flex-end;gap:8px;margin-top:12px}
+.bm-row{display:flex;align-items:center;justify-content:space-between;gap:12px;border:1px solid var(--bd);border-radius:10px;padding:10px 12px;background:#fff}
+.bm-row.locked{background:#f8fafc}.bm-row.just{border-color:#86efac;background:#f0fdf4}
+.bm-row b{font-size:13.5px}.bm-row small{display:block;color:var(--mu);font-size:11.5px;margin-top:2px}
+.bm-price{font-weight:800;font-variant-numeric:tabular-nums;white-space:nowrap;font-size:13px}
+.bm-help{margin-top:10px;font-size:12px;color:var(--mu)}
+.bm-grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.bm-toast{position:fixed;right:20px;bottom:20px;z-index:9999;max-width:380px;border-radius:12px;padding:12px 16px;font-size:13px;font-weight:700;box-shadow:0 10px 30px rgba(0,0,0,.2);display:flex;gap:10px;align-items:flex-start}
+.bm-toast.ok{background:#14532d;color:#fff}.bm-toast.bad{background:#7f1d1d;color:#fff}
+.bm-modal-bg{position:fixed;inset:0;background:rgba(15,23,42,.55);z-index:9998;display:flex;align-items:center;justify-content:center;padding:16px}
+.bm-modal{background:#fff;border-radius:16px;width:100%;max-width:460px;padding:20px 22px;box-shadow:0 20px 60px rgba(0,0,0,.3)}
+.bm-modal h3{margin:0 0 6px;font-size:17px;display:flex;align-items:center;gap:9px}.bm-modal p{margin:0 0 12px;font-size:13px;color:var(--mu)}
+.bm-impact{background:#f8fafc;border:1px solid var(--bd);border-radius:10px;padding:10px 12px;margin-bottom:12px;font-size:13px}
+.bm-impact div{display:flex;justify-content:space-between;padding:2px 0}.bm-impact .big{font-weight:800;border-top:1px dashed var(--bd);margin-top:5px;padding-top:7px}
+.bm-chips{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px}.bm-chips button{border:1px solid var(--bd);background:#fff;border-radius:20px;padding:4px 10px;font-size:11.5px;cursor:pointer;font-family:inherit;color:var(--tx)}.bm-chips button:hover{background:var(--ac-soft);border-color:var(--ac)}
+.bm-mact{display:flex;justify-content:flex-end;gap:8px;margin-top:14px}
+@media(max-width:600px){.bm-tabs{grid-template-columns:1fr}}
+@media(max-width:980px){.bm-layout{grid-template-columns:1fr}.bm-queue{position:relative;top:auto;max-height:none}.bm-list{max-height:260px}.bm-stats{grid-template-columns:repeat(2,minmax(0,1fr))}.bm-grid2{grid-template-columns:1fr}.bm-toast{left:12px;right:12px;max-width:none}}
+</style></head><body><main class="bm">
+<p class="bm-sub">Search a registered patient, then add tests, remove tests or cancel the whole registration. Every change is recalculated in the bill and saved in the audit log.</p>
+__MSG__
+<div class="bm-layout">
+<aside class="bm-card bm-queue">
+<h2><i class="fa-solid fa-users"></i> Patients</h2>
+<div class="bm-search"><input id="bmSearch" type="search" placeholder="Name / bill no. / phone..." autocomplete="off"><button class="bm-btn bm-soft" id="bmResetBtn" title="Clear search" type="button"><i class="fa-solid fa-rotate-left"></i></button></div>
+<div class="bm-list" id="bmQueue"><div class="bm-empty">Loading patients...</div></div>
+<div class="bm-help">Latest 80 active patients shown. Cancelled registrations are excluded.</div>
+</aside>
+<div class="bm-main">
+<section class="bm-card bm-placeholder" id="bmPlaceholder"><i class="fa-solid fa-hand-pointer"></i><b>Select a patient</b>Pick a patient from the list to manage their bill and tests.</section>
+<section class="bm-card bm-hidden" id="bmSelected">
+<div class="bm-phead"><div class="bm-avatar"><i class="fa-solid fa-user"></i></div><div style="min-width:0"><h2 id="bmPatientTitle"></h2><div class="bm-meta" id="bmPatientMeta"></div></div><span id="bmStatusChip" style="margin-left:auto"></span></div>
+<div class="bm-stats" id="bmSummary"></div>
+</section>
+<section class="bm-card bm-hidden" id="bmWork">
+<div id="bmAlert"></div>
+<div class="bm-tabs" id="bmTabs">
+<button type="button" class="bm-tab" data-tab="add"><i class="fa-solid fa-plus"></i> Add Tests</button>
+<button type="button" class="bm-tab remove" data-tab="remove"><i class="fa-solid fa-minus"></i> Remove Tests <span class="cnt" id="bmCnt">0</span></button>
+<button type="button" class="bm-tab cancel" data-tab="cancel"><i class="fa-solid fa-ban"></i> Cancel Registration</button>
+</div>
+<div id="bmPaneAdd">
+<div class="bm-sec"><i class="fa-solid fa-clipboard-list"></i> Already on this bill <span class="bm-chip" id="bmCurCnt">0</span></div>
+<div class="bm-cur" id="bmCurrent"></div>
+<div class="bm-sec"><i class="fa-solid fa-circle-plus"></i> Select tests to add</div>
+<div class="bm-grid2"><div class="bm-field"><label>Find a test</label><input id="bmTestSearch" placeholder="Search test name..." autocomplete="off"></div><div class="bm-field"><label>Note (optional)</label><input id="bmAddReason" placeholder="e.g. Doctor requested additional test" maxlength="200"></div></div>
+<div class="bm-list" id="bmAvailable" style="max-height:340px"></div>
+<div class="bm-staged bm-hidden" id="bmStaged"></div>
+<div class="bm-help">Tick the tests you need, then press Save. Nothing is added to the bill until you confirm.</div>
+</div>
+<div id="bmPaneRemove" class="bm-hidden"><div class="bm-list" id="bmAssigned"></div><div class="bm-help">Tests with saved or verified results are locked. A bill must keep at least one test. You will be asked for a reason before anything is removed.</div></div>
+<div id="bmPaneCancel" class="bm-hidden">
+<div class="bm-banner warn"><i class="fa-solid fa-triangle-exclamation"></i> This cancels the complete visit. Patient history is kept, but the bill is removed from active sales reports.</div>
+<div class="bm-help" id="bmCancelInfo" style="margin:0 0 12px"></div>
+<button type="button" class="bm-btn bm-solid-red" id="bmCancelBtn"><i class="fa-solid fa-ban"></i> Cancel This Registration</button>
+</div>
+</section>
+</div></div>
+<div id="bmToast" class="bm-toast bm-hidden" role="status"></div>
+</main>
+<script>
+(function(){
+const CAN_BILL=__CANBILL__;
+const $=id=>document.getElementById(id);
+let pid=null,bill=null,tab='add',qTimer=null,tTimer=null,busy=false;
+const staged=new Map();let availCache={};
+const money=n=>'Rs. '+Number(n||0).toLocaleString('en-LK',{minimumFractionDigits:2,maximumFractionDigits:2});
+const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const chipCls=s=>({Paid:'paid',Partial:'partial',Legacy:'',Overpaid:'overpaid'}[s]||'due');
+let toastT=null;
+function toast(msg,bad){const t=$('bmToast');t.className='bm-toast '+(bad?'bad':'ok');t.innerHTML='<i class="fa-solid '+(bad?'fa-circle-exclamation':'fa-circle-check')+'"></i><span>'+esc(msg)+'</span>';clearTimeout(toastT);toastT=setTimeout(()=>t.classList.add('bm-hidden'),bad?6000:4000);}
+async function api(url,opts){let r,d;try{r=await fetch(url,Object.assign({credentials:'same-origin',headers:{'Content-Type':'application/json'}},opts||{}));}catch(e){throw new Error('Cannot reach the server. Check the connection and try again.');}
+ try{d=await r.json();}catch(e){throw new Error('Server returned an unexpected response.');}
+ if(!r.ok||d.ok===false)throw new Error(d.error||'Request failed.');return d;}
+
+/* ---------- confirm modal (replaces browser confirm()) ---------- */
+function ask(o){return new Promise(res=>{
+ const bg=document.createElement('div');bg.className='bm-modal-bg';
+ const chips=(o.chips||[]).map(c=>'<button type="button" data-chip="'+esc(c)+'">'+esc(c)+'</button>').join('');
+ bg.innerHTML='<div class="bm-modal" role="dialog" aria-modal="true"><h3>'+o.title+'</h3><p>'+(o.text||'')+'</p>'+(o.impact||'')+(o.reason?'<div class="bm-field" style="margin-bottom:0"><label>'+esc(o.reasonLabel||'Reason (required)')+'</label>'+(chips?'<div class="bm-chips">'+chips+'</div>':'')+'<textarea id="bmMReason" maxlength="300" placeholder="'+esc(o.placeholder||'')+'"></textarea></div>':'')+'<div class="bm-mact"><button type="button" class="bm-btn bm-soft" data-x="0">Back</button><button type="button" class="bm-btn '+(o.btn||'bm-primary')+'" data-x="1">'+o.ok+'</button></div></div>';
+ document.body.appendChild(bg);const ta=bg.querySelector('#bmMReason');if(ta)ta.focus();
+ const close=v=>{document.removeEventListener('keydown',key);bg.remove();res(v);};
+ function key(e){if(e.key==='Escape')close(null);}document.addEventListener('keydown',key);
+ bg.addEventListener('click',e=>{if(e.target===bg)return close(null);const c=e.target.closest('[data-chip]');if(c&&ta){ta.value=c.dataset.chip;ta.focus();return;}
+  const x=e.target.closest('[data-x]');if(!x)return;if(x.dataset.x==='0')return close(null);
+  if(o.reason){const v=ta.value.trim();if(!v){ta.style.borderColor='#dc2626';ta.focus();return;}close({reason:v});}else close({reason:''});});
+});}
+
+/* ---------- patient queue ---------- */
+async function loadQueue(q){
+ const box=$('bmQueue');
+ try{const d=await api('/api/management/patients?q='+encodeURIComponent(q||''));
+  if(!d.patients.length){box.innerHTML='<div class="bm-empty">No active patients found.</div>';return;}
+  box.innerHTML=d.patients.map(p=>'<button type="button" class="bm-qi'+(pid===Number(p.pid)?' sel':'')+'" data-pid="'+p.pid+'"><span class="bm-qi-top"><span class="bm-qi-name">'+esc(p.name)+'</span><span class="bm-qi-ref">'+esc(p.ref)+(p.manual_bill_no?' / '+esc(p.manual_bill_no):'')+'</span></span><div class="bm-qi-meta">'+esc(p.gender)+' · '+esc(p.age)+' · '+esc(p.phone||'No phone')+'</div><span class="bm-qi-bot"><span>Balance '+money(p.due)+'</span><span class="bm-chip '+chipCls(p.status)+'">'+esc(p.status)+'</span></span></button>').join('');
+ }catch(e){box.innerHTML='<div class="bm-empty">'+esc(e.message)+'</div>';}
+}
+
+/* ---------- selected patient ---------- */
+function paint(b){
+ bill=b;
+ $('bmPlaceholder').classList.add('bm-hidden');$('bmSelected').classList.remove('bm-hidden');$('bmWork').classList.remove('bm-hidden');
+ $('bmPatientTitle').textContent=b.name;
+ $('bmPatientMeta').textContent=b.ref+(b.manual_bill_no?' / '+b.manual_bill_no:'')+' · '+(b.gender||'—')+' · '+(b.age||'—')+' · Registered '+b.registered+' · Phone '+(b.phone||'—')+' · Doctor '+(b.doctor||'—')+' · Center '+(b.center||'—');
+ $('bmStatusChip').innerHTML='<span class="bm-chip '+chipCls(b.status)+'">'+esc(b.status)+'</span>';
+ const hot=b.due>0.005||b.due<-0.005;
+ $('bmSummary').innerHTML=[['Bill total',money(b.gross)],['Discount',money(b.discount)],['Net payable',money(b.net)],['Paid',money(b.paid)],[b.due<-0.005?'Refund due':'Balance',money(Math.abs(b.due))]].map((x,i)=>'<div class="bm-stat'+(i===4&&hot?' hot':'')+'"><span>'+x[0]+'</span><b>'+x[1]+'</b></div>').join('');
+ $('bmCnt').textContent=b.tests.length;
+ let al='';
+ if(b.due<-0.005)al='<div class="bm-banner warn"><i class="fa-solid fa-hand-holding-dollar"></i> The patient has paid '+money(-b.due)+' more than the current bill. Please refund it'+(CAN_BILL?' in <a href="/billing?pid='+b.pid+'">Cashier Billing</a>':' through the cashier')+'.</div>';
+ else if(b.due>0.005&&b.status!=='Legacy')al='<div class="bm-banner info"><i class="fa-solid fa-circle-info"></i> Balance to collect: '+money(b.due)+'.'+(CAN_BILL?' <a href="/billing?pid='+b.pid+'">Open in Cashier Billing</a>':'')+'</div>';
+ $('bmAlert').innerHTML=al;
+ $('bmCancelInfo').textContent=b.paid>0.005?'Payments of '+money(b.paid)+' are on this bill. Cancelling records a refund of that amount in the payment ledger.':'No payments have been taken on this bill.';
+ renderAssigned();
+ document.querySelectorAll('#bmQueue .bm-qi').forEach(r=>r.classList.toggle('sel',Number(r.dataset.pid)===pid));
+}
+function setTab(t){
+ tab=t;document.querySelectorAll('#bmTabs .bm-tab').forEach(x=>x.classList.toggle('on',x.dataset.tab===t));
+ $('bmPaneAdd').classList.toggle('bm-hidden',t!=='add');$('bmPaneRemove').classList.toggle('bm-hidden',t!=='remove');$('bmPaneCancel').classList.toggle('bm-hidden',t!=='cancel');
+ if(t==='add')loadAvailable();
+}
+function renderAssigned(){
+ if(!bill)return;
+ $('bmAssigned').innerHTML=bill.tests.length?bill.tests.map(t=>'<div class="bm-row'+(t.locked?' locked':'')+'"><span><b>'+esc(t.name)+'</b><small>'+esc(t.dept||'General')+(t.locked?' · <span class="bm-chip lock"><i class="fa-solid fa-lock"></i> '+esc(t.lock_reason||'Result saved')+'</span>':'')+'</small></span><span style="display:flex;align-items:center;gap:12px"><span class="bm-price">'+money(t.price)+'</span><button type="button" class="bm-btn bm-orange" data-remove="'+t.row_id+'"'+(t.locked?' disabled title="Result saved - cannot remove"':'')+'><i class="fa-solid fa-minus"></i> Remove</button></span></div>').join(''):'<div class="bm-empty">No tests on this bill.</div>';
+}
+async function selectPatient(id,keepTab){
+ if(!keepTab&&staged.size&&Number(id)!==pid){const r=await ask({title:'<i class="fa-solid fa-triangle-exclamation" style="color:#c2410c"></i> Discard selected tests?',text:'You selected '+staged.size+' test(s) but did not save. Switching patient will discard them.',ok:'Discard & switch',btn:'bm-solid-red'});if(!r)return;}
+ try{const b=await api('/api/management/patient/'+id);if(!keepTab)staged.clear();pid=Number(id);paint(b);if(!keepTab)setTab('add');else setTab(tab);}
+ catch(e){toast(e.message,true);}
+}
+function renderCurrent(){
+ if(!bill)return;$('bmCurCnt').textContent=bill.tests.length;
+ $('bmCurrent').innerHTML=bill.tests.length?bill.tests.map(t=>'<span>'+esc(t.name)+' <em>'+money(t.price)+'</em></span>').join(''):'<div class="bm-empty" style="padding:6px">No tests on this bill.</div>';
+}
+function calc(extra){
+ const gross=Math.round((bill.gross+extra)*100)/100,disc=Math.min(bill.discount,gross),net=Math.round((gross-disc)*100)/100;
+ return {gross,net,due:Math.round((net-bill.paid)*100)/100};
+}
+function renderStaged(){
+ const box=$('bmStaged');
+ if(!staged.size){box.classList.add('bm-hidden');box.innerHTML='';return;}
+ const items=[...staged.values()],sum=items.reduce((s,t)=>s+Number(t.price||0),0),c=calc(sum);
+ box.classList.remove('bm-hidden');
+ box.innerHTML='<h4><i class="fa-solid fa-basket-shopping"></i> '+items.length+' test(s) selected - not saved yet</h4>'+items.map(t=>'<div class="it"><span>'+esc(t.name)+'</span><span>'+money(t.price)+' <button type="button" data-unpick="'+t.id+'" title="Remove from selection"><i class="fa-solid fa-xmark"></i></button></span></div>').join('')+'<div class="tot"><span>Added amount</span><span>'+money(sum)+'</span></div><div class="tot"><span>New bill total</span><span>'+money(c.gross)+'</span></div><div class="tot"><span>'+(c.due<-0.005?'Refund due':'Balance after saving')+'</span><span>'+money(Math.abs(c.due))+'</span></div><div class="act"><button type="button" class="bm-btn bm-soft" id="bmClearPick">Clear</button><button type="button" class="bm-btn bm-primary" id="bmSavePick"><i class="fa-solid fa-floppy-disk"></i> Save Changes</button></div>';
+}
+async function loadAvailable(){
+ if(!pid)return;const box=$('bmAvailable');renderCurrent();renderStaged();
+ try{const d=await api('/api/management/tests?patient_id='+pid+'&q='+encodeURIComponent($('bmTestSearch').value.trim()));
+  d.tests.forEach(t=>{availCache[t.id]=t;});
+  box.innerHTML=d.tests.length?d.tests.map(t=>{const on=staged.has(Number(t.id));return '<div class="bm-row'+(on?' picked':'')+'"><span><b>'+esc(t.name)+'</b><small>'+esc(t.dept||'General')+'</small></span><span style="display:flex;align-items:center;gap:12px"><span class="bm-price">'+money(t.price)+'</span><button type="button" class="bm-btn '+(on?'bm-primary':'bm-green')+'" data-pick="'+t.id+'">'+(on?'<i class="fa-solid fa-check"></i> Selected':'<i class="fa-solid fa-plus"></i> Select')+'</button></span></div>';}).join(''):'<div class="bm-empty">No unassigned tests match this search.</div>';
+ }catch(e){box.innerHTML='<div class="bm-empty">'+esc(e.message)+'</div>';}
+}
+function togglePick(id){
+ id=Number(id);if(staged.has(id))staged.delete(id);else if(availCache[id])staged.set(id,availCache[id]);
+ loadAvailable();
+}
+async function saveStaged(){
+ if(busy||!pid||!staged.size)return;
+ const items=[...staged.values()],sum=items.reduce((s,t)=>s+Number(t.price||0),0),c=calc(sum);
+ const imp='<div class="bm-impact">'+items.map(t=>'<div><span>'+esc(t.name)+'</span><b>'+money(t.price)+'</b></div>').join('')+'<div class="big"><span>New bill total</span><b>'+money(c.gross)+'</b></div><div><span>'+(c.due<-0.005?'Refund due':'Balance after saving')+'</span><b>'+money(Math.abs(c.due))+'</b></div></div>';
+ const r=await ask({title:'<i class="fa-solid fa-circle-question" style="color:var(--ac)"></i> Confirm and save?',text:'Add these '+items.length+' test(s) to <b>'+esc(bill.name)+'</b>\'s bill ('+esc(bill.ref)+')? The bill total will change.',impact:imp,ok:'Yes, Save',btn:'bm-primary'});
+ if(!r)return;busy=true;const sb=$('bmSavePick');if(sb)sb.disabled=true;
+ try{const d=await api('/api/management/add-tests',{method:'POST',body:JSON.stringify({patient_id:pid,test_ids:items.map(t=>Number(t.id)),reason:$('bmAddReason').value.trim()})});
+  staged.clear();$('bmAddReason').value='';paint(d);toast('Saved. '+items.length+' test(s) added. New bill total '+money(d.gross)+'.');
+  await loadAvailable();loadQueue($('bmSearch').value.trim());
+ }catch(e){toast(e.message,true);if(sb)sb.disabled=false;}finally{busy=false;}
+}
+/* ---------- actions ---------- */
+async function removeTest(btn){
+ if(busy||!bill)return;const t=bill.tests.find(x=>String(x.row_id)===btn.dataset.remove);if(!t)return;
+ if(bill.tests.length<=1){toast('A bill must keep at least one test. Use Cancel Registration to cancel the whole visit.',true);return;}
+ const newGross=Math.round((bill.gross-t.price)*100)/100,newNet=Math.max(0,newGross-Math.min(bill.discount,newGross)),newDue=Math.round((newNet-bill.paid)*100)/100;
+ const imp='<div class="bm-impact"><div><span>Test</span><b>'+esc(t.name)+'</b></div><div><span>Price removed</span><b>- '+money(t.price)+'</b></div><div><span>New bill total</span><b>'+money(newGross)+'</b></div><div class="big"><span>'+(newDue<-0.005?'Refund due to patient':'Balance after removal')+'</span><b>'+money(Math.abs(newDue))+'</b></div></div>';
+ const r=await ask({title:'<i class="fa-solid fa-circle-minus" style="color:#c2410c"></i> Remove this test?',text:'This takes the test off the patient\'s bill. The details are saved in the audit log.',impact:imp,reason:true,reasonLabel:'Reason for removal (required)',placeholder:'Why is this test being removed?',chips:['Patient declined','Entered by mistake','Duplicate test','Doctor request'],ok:'Remove Test',btn:'bm-solid-red'});
+ if(!r)return;busy=true;btn.disabled=true;
+ try{const d=await api('/api/management/remove-test',{method:'POST',body:JSON.stringify({patient_id:pid,row_id:Number(btn.dataset.remove),reason:r.reason})});
+  paint(d);toast('Removed '+t.name+'. New bill total '+money(d.gross)+'.');loadQueue($('bmSearch').value.trim());
+ }catch(e){toast(e.message,true);btn.disabled=false;}finally{busy=false;}
+}
+async function cancelReg(){
+ if(busy||!bill)return;
+ const imp='<div class="bm-impact"><div><span>Patient</span><b>'+esc(bill.name)+'</b></div><div><span>Bill</span><b>'+esc(bill.ref)+'</b></div><div class="big"><span>Refund recorded</span><b>'+money(Math.max(bill.paid,0))+'</b></div></div>';
+ const r=await ask({title:'<i class="fa-solid fa-triangle-exclamation" style="color:#dc2626"></i> Cancel this registration?',text:'This cannot be undone from this screen.',impact:imp,reason:true,reasonLabel:'Cancellation reason (required)',placeholder:'Why is this registration being cancelled?',chips:['Patient left','Registered by mistake','Duplicate registration'],ok:'Yes, Cancel Registration',btn:'bm-solid-red'});
+ if(!r)return;busy=true;$('bmCancelBtn').disabled=true;
+ try{await api('/api/management/cancel/'+pid,{method:'POST',body:JSON.stringify({reason:r.reason})});
+  toast('Registration cancelled. History and audit record are kept.');pid=null;bill=null;
+  $('bmSelected').classList.add('bm-hidden');$('bmWork').classList.add('bm-hidden');$('bmPlaceholder').classList.remove('bm-hidden');
+  await loadQueue($('bmSearch').value.trim());
+ }catch(e){toast(e.message,true);}finally{busy=false;$('bmCancelBtn').disabled=false;}
+}
+
+/* ---------- events ---------- */
+$('bmQueue').addEventListener('click',e=>{const b=e.target.closest('[data-pid]');if(b)selectPatient(b.dataset.pid);});
+$('bmTabs').addEventListener('click',e=>{const b=e.target.closest('[data-tab]');if(b)setTab(b.dataset.tab);});
+$('bmAvailable').addEventListener('click',e=>{const b=e.target.closest('[data-pick]');if(b)togglePick(b.dataset.pick);});
+$('bmStaged').addEventListener('click',e=>{const u=e.target.closest('[data-unpick]');if(u){staged.delete(Number(u.dataset.unpick));loadAvailable();return;}if(e.target.closest('#bmClearPick')){staged.clear();loadAvailable();return;}if(e.target.closest('#bmSavePick'))saveStaged();});
+$('bmAssigned').addEventListener('click',e=>{const b=e.target.closest('[data-remove]');if(b&&!b.disabled)removeTest(b);});
+$('bmCancelBtn').addEventListener('click',cancelReg);
+$('bmSearch').addEventListener('input',()=>{clearTimeout(qTimer);qTimer=setTimeout(()=>loadQueue($('bmSearch').value.trim()),300);});
+$('bmSearch').addEventListener('keydown',e=>{if(e.key==='Enter'){clearTimeout(qTimer);loadQueue($('bmSearch').value.trim());}});
+$('bmResetBtn').addEventListener('click',()=>{$('bmSearch').value='';loadQueue('');$('bmSearch').focus();});
+$('bmTestSearch').addEventListener('input',()=>{clearTimeout(tTimer);tTimer=setTimeout(loadAvailable,250);});
+loadQueue('');
+})();
+</script></body></html>"""
+    page = page.replace('__MSG__', msg_html).replace('__CANBILL__', 'true' if can_bill else 'false')
+    return HTMLResponse(content=page)
+
+def _adm_page(title: str, body: str, msg: str = "", err: bool = False) -> HTMLResponse:
+    banner = f'<div class="adm-msg{" err" if err else ""}">{html.escape(msg)}</div>' if msg else ""
+    return HTMLResponse(
+        '<!DOCTYPE html><html><head><meta charset="UTF-8"><title>' + html.escape(title) + '</title>'
+        '<style>' + _ADM_CSS + '</style></head><body><div class="adm">'
+        '<a href="/dashboard" class="back-link">&larr; Back to Dashboard</a>'
+        '<h2>' + html.escape(title) + '</h2>' + banner + body + '</div></body></html>')
+
+def _adm_back(path: str, msg: str, err: bool = False):
+    return RedirectResponse(url=f"{path}?msg=" + quote(msg) + ("&err=1" if err else ""), status_code=303)
+
+def _adm_clean(v) -> str:
+    return " ".join(str(v or "").split())
+
+@app.post("/update-doctor/{doctor_id}")
+def update_doctor(doctor_id: int, request: Request, name: str = Form(...), specialization: str = Form(""), phone: str = Form(""), commission_rate: float = Form(0.0)):
+    if not user_has_access(get_current_user(request), "manage_doctors"):
+        return render_locked_page("Manage Doctors")
+    name = _adm_clean(name)
+    if not name:
+        return _adm_back("/manage-doctors", "Name is required.", True)
+    commission_rate = max(0.0, min(100.0, commission_rate))
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    cursor.execute("UPDATE doctors SET name = ?, specialization = ?, phone = ?, commission_rate = ? WHERE id = ?",
+                   (name, _adm_clean(specialization), _adm_clean(phone), commission_rate, doctor_id))
+    conn.commit()
+    conn.close()
+    return _adm_back("/manage-doctors", f"Saved: {name}")
+
+
+def _ensure_outsource_tables(cursor):
+    cursor.execute("CREATE TABLE IF NOT EXISTS out_labs (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE NOT NULL, phone TEXT, notes TEXT)")
+    cursor.execute("PRAGMA table_info(out_labs)")
+    if "commission_pct" not in [r[1] for r in cursor.fetchall()]:
+        cursor.execute("ALTER TABLE out_labs ADD COLUMN commission_pct REAL DEFAULT 0")
+    cursor.execute("PRAGMA table_info(out_labs)")
+    if "active" not in [r[1] for r in cursor.fetchall()]:
+        cursor.execute("ALTER TABLE out_labs ADD COLUMN active INTEGER DEFAULT 1")
+    # out_price = the amount we pay the out lab; commission = patient_price - out_price
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS outsource_orders (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            patient_id INTEGER NOT NULL,
+            test_id INTEGER NOT NULL,
+            out_lab_id INTEGER NOT NULL,
+            out_price REAL DEFAULT 0,
+            patient_price REAL DEFAULT 0,
+            status TEXT DEFAULT 'Sent',
+            sent_at TEXT,
+            received_at TEXT,
+            received_by TEXT,
+            remarks TEXT,
+            created_at TEXT,
+            UNIQUE(patient_id, test_id)
+        )
+    """)
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_outorders_status ON outsource_orders(status, out_lab_id)")
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS outsource_payments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            out_lab_id INTEGER NOT NULL,
+            amount REAL NOT NULL,
+            paid_at TEXT,
+            note TEXT,
+            paid_by TEXT
+        )
+    """)
+
+def _os_today() -> str:
+    return datetime.now(SRI_LANKA_TZ).strftime("%Y-%m-%d")
+
+def _os_date(v) -> str:
+    v = (v or "").strip()
+    try:
+        datetime.strptime(v, "%Y-%m-%d")
+        return v
+    except Exception:
+        return _os_today()
+
+def _os_money(v) -> str:
+    try:
+        return f"{float(v or 0):,.2f}"
+    except Exception:
+        return "0.00"
+
+def _os_float(v) -> float:
+    try:
+        n = float(str(v).replace(",", "").strip() or 0)
+    except Exception:
+        return 0.0
+    return n if n == n and n >= 0 else 0.0
+
+def _os_denied(request: Request):
+    if not user_has_access(get_current_user(request), "outsource"):
+        return render_locked_page("Out Lab (Outsourced Tests)")
+    return None
+
+def _os_back(tab: str, msg: str, err: bool = False, path: str = "/outsource"):
+    sep = "&" if "?" in path else "?"
+    if path == "/outsource":
+        return RedirectResponse(url=f"/outsource?tab={tab}&msg=" + quote(msg) + ("&err=1" if err else ""), status_code=303)
+    return RedirectResponse(url=f"{path}{sep}msg=" + quote(msg) + ("&err=1" if err else ""), status_code=303)
+
+def _os_heal(cursor):
+    """Drop out-lab rows whose patient, test or bill line no longer exists
+    (e.g. removed through Maintenance), so counts and balances stay correct."""
+    cursor.execute(
+        "DELETE FROM outsource_orders WHERE "
+        "NOT EXISTS (SELECT 1 FROM patients p WHERE p.id = outsource_orders.patient_id) OR "
+        "NOT EXISTS (SELECT 1 FROM tests t WHERE t.id = outsource_orders.test_id) OR "
+        "NOT EXISTS (SELECT 1 FROM patient_assigned_tests x WHERE x.patient_id = outsource_orders.patient_id AND x.test_id = outsource_orders.test_id)")
+
+def _os_days_since(d: str) -> int:
+    try:
+        return (datetime.now(SRI_LANKA_TZ).date() - datetime.strptime((d or "")[:10], "%Y-%m-%d").date()).days
+    except Exception:
+        return 0
+
+def _os_fetch_orders(cursor, status: str, lab: int, q: str):
+    where, args = ["o.status = ?"], [status]
+    if lab:
+        where.append("o.out_lab_id = ?")
+        args.append(lab)
+    if q:
+        like = f"%{q}%"
+        where.append("(p.name LIKE ? OR CAST(o.patient_id AS TEXT) = ? OR t.test_name LIKE ? OR p.phone LIKE ?)")
+        args += [like, q, like, like]
+    cursor.execute(_OS_ORDER_SQL + "WHERE " + " AND ".join(where) + " ORDER BY o.id DESC LIMIT 500", args)
+    return [dict(r) for r in cursor.fetchall()]
+
+def _os_pat_cell(r, esc) -> str:
+    who = (str(r.get("p_title") or "") + " " + str(r.get("p_name") or "")).strip()
+    canc = ' <span class="os-pill x">Cancelled bill</span>' if r.get("cancelled") else ""
+    return (f'<a href="/outsource/patient/{int(r["patient_id"])}" style="color:var(--primary,#0d47a1);font-weight:800;text-decoration:none;">#{int(r["patient_id"])}</a> '
+            f'{esc(who)}{canc}<div class="os-sub">{esc(r.get("p_phone") or "")}</div>')
+
+def _os_labs(cursor):
+    cursor.execute("SELECT * FROM out_labs ORDER BY name")
+    return [dict(r) for r in cursor.fetchall()]
+
+def _os_shell(body: str, msg: str = "", err: bool = False, title: str = "Out Lab - Outsourced Tests", tab: str = "", counts=None) -> HTMLResponse:
+    esc = lambda v: html.escape(str(v if v is not None else ""), quote=True)
+    counts = counts or {}
+
+    def tl(key, label, icon, n=None):
+        badge = f" <b>{n}</b>" if n is not None else ""
+        return (f'<a class="os-tab{" on" if tab == key else ""}" href="/outsource?tab={key}">'
+                f'<i class="fa-solid {icon}"></i> {label}{badge}</a>')
+
+    tabs = ('<div class="os-tabs">'
+            + tl("patients", "Patients", "fa-user-group")
+            + tl("pending", "Pending Reports", "fa-hourglass-half", counts.get("Sent", 0))
+            + tl("done", "Received", "fa-circle-check", counts.get("Received", 0))
+            + tl("summary", "Summary &amp; Payments", "fa-scale-balanced")
+            + tl("labs", "Out Labs", "fa-flask")
+            + '</div>')
+    banner = f'<div class="adm-msg{" err" if err else ""}">{esc(msg)}</div>' if msg else ""
+    return HTMLResponse(
+        '<!DOCTYPE html><html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
+        f'<title>{esc(title)}</title><style>' + _OS_CSS + '</style></head><body><div class="adm">'
+        '<a href="/dashboard" class="back-link">&larr; Back to Dashboard</a>'
+        f'<h2>{esc(title)}</h2>' + banner + tabs + body + '</div></body></html>')
+
+def _os_counts(cursor):
+    cursor.execute("SELECT status, COUNT(*) FROM outsource_orders GROUP BY status")
+    return {r[0]: r[1] for r in cursor.fetchall()}
+
+@app.get("/outsource", response_class=HTMLResponse)
+def outsource_page(request: Request, tab: str = "patients", lab: int = 0, q: str = "", only: int = 0, msg: str = "", err: int = 0,
+                   period: str = "month", d1: str = "", d2: str = ""):
+    denied = _os_denied(request)
+    if denied:
+        return denied
+    tab = tab if tab in ("patients", "pending", "done", "summary", "labs") else "patients"
+    q = (q or "").strip()
+    esc = lambda v: html.escape(str(v if v is not None else ""), quote=True)
+    me = get_current_user(request).get("username") or ""
+
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    try:
+        _ensure_outsource_tables(cursor)
+        _os_heal(cursor)
+        conn.commit()
+    except Exception as exc:
+        print("outsource tables failed:", exc)
+    labs = _os_labs(cursor)
+    lab_opts = "".join(f'<option value="{l["id"]}"{" selected" if l["id"] == lab else ""}>{esc(l["name"])}</option>' for l in labs)
+    counts = _os_counts(cursor)
+    act_opts = "".join(f'<option value="{l["id"]}">{esc(l["name"])}</option>' for l in labs if l.get("active") is None or int(l.get("active")) != 0)
+
+    def filter_bar(tabkey, with_only=False):
+        chk = f'<div><label>&nbsp;</label><label style="text-transform:none;font-size:13px;"><input type="checkbox" name="only" value="1"{" checked" if only else ""}> Only patients with out tests</label></div>' if with_only else ""
+        labsel = "" if with_only else f'<div><label>Out Lab</label><select name="lab"><option value="0">All labs</option>{lab_opts}</select></div>'
+        return (f'<form method="get" action="/outsource" class="os-bar"><input type="hidden" name="tab" value="{tabkey}">'
+                f'<div><label>Search</label><input type="text" name="q" value="{esc(q)}" placeholder="Name / patient # / phone{"" if with_only else " / test"}" autofocus></div>'
+                f'{labsel}{chk}<div><button class="adm-btn" type="submit">Search</button></div></form>')
+
+    body = ""
+    # ------------------------------------------------------------ PATIENTS
+    if tab == "patients":
+        where, args = ["COALESCE(p.is_cancelled, 0) = 0"], []
+        if q:
+            like = f"%{q}%"
+            where.append("(p.name LIKE ? OR CAST(p.id AS TEXT) = ? OR p.phone LIKE ? OR COALESCE(p.manual_bill_no,'') LIKE ?)")
+            args += [like, q, like, like]
+        if only:
+            where.append("EXISTS (SELECT 1 FROM outsource_orders o WHERE o.patient_id = p.id)")
+        cursor.execute(
+            "SELECT p.id, p.title, p.name, p.phone, p.created_at, "
+            "(SELECT COUNT(*) FROM patient_assigned_tests x WHERE x.patient_id = p.id) AS n_tests, "
+            "(SELECT COUNT(*) FROM outsource_orders o WHERE o.patient_id = p.id AND o.status = 'Sent') AS n_sent, "
+            "(SELECT COUNT(*) FROM outsource_orders o WHERE o.patient_id = p.id AND o.status = 'Received') AS n_recv "
+            "FROM patients p WHERE " + " AND ".join(where) + " ORDER BY p.id DESC LIMIT 60", args)
+        rows = ""
+        for r in [dict(x) for x in cursor.fetchall()]:
+            who = (str(r.get("title") or "") + " " + str(r.get("name") or "")).strip()
+            tags = ""
+            if r["n_sent"]:
+                tags += f'<span class="os-pill w">{r["n_sent"]} awaiting report</span> '
+            if r["n_recv"]:
+                tags += f'<span class="os-pill g">{r["n_recv"]} received</span>'
+            rows += (f'<tr><td class="adm-code">#{r["id"]}</td><td><b>{esc(who)}</b><div class="os-sub">{esc(r.get("phone") or "")}</div></td>'
+                     f'<td class="os-sub">{esc(str(r.get("created_at") or "")[:16])}</td><td class="adm-n">{r["n_tests"]}</td><td>{tags}</td>'
+                     f'<td><a class="adm-btn sm" style="text-decoration:none;display:inline-flex;align-items:center;" href="/outsource/patient/{r["id"]}">Send tests out</a></td></tr>')
+        if not rows:
+            rows = '<tr><td colspan="6" class="adm-empty">No patients found.</td></tr>'
+        body = (filter_bar("patients", True)
+                + '<div class="adm-card"><h3>Patients ' + ('(search results)' if q else '(latest 60)') + '</h3>'
+                '<div class="os-wrap"><table class="adm-table"><thead><tr><th>#</th><th>Patient</th><th>Registered</th>'
+                '<th style="text-align:center;">Tests</th><th>Out lab status</th><th></th></tr></thead>'
+                f'<tbody>{rows}</tbody></table></div>'
+                '<p class="os-sub" style="margin-top:8px;">Find the patient, open "Send tests out", tick the tests that go to the other lab, choose the lab and enter your commission.</p></div>')
+
+    # ------------------------------------------------------------ PENDING
+    elif tab == "pending":
+        rows_d = _os_fetch_orders(cursor, "Sent", lab, q)
+        rows = ""
+        for r in rows_d:
+            days = _os_days_since(r.get("sent_at"))
+            cls = "r" if days >= 7 else ("w" if days >= 3 else "g")
+            rows += (
+                f'<tr><td><input type="checkbox" name="ids" value="{r["id"]}" class="os-ck"></td>'
+                f'<td>{_os_pat_cell(r, esc)}</td>'
+                f'<td><b>{esc(r["test_name"])}</b><div class="os-sub">{esc(r.get("specimen") or "")}</div></td>'
+                f'<td>{esc(r["lab_name"])}</td>'
+                f'<td>{esc(str(r.get("sent_at") or "")[:10])}</td>'
+                f'<td><span class="os-pill {cls}">{days} day{"s" if days != 1 else ""}</span></td></tr>')
+        if not rows:
+            rows = '<tr><td colspan="6" class="adm-empty">No pending reports. Everything sent out has come back.</td></tr>'
+        body = (filter_bar("pending")
+                + '<form method="post" action="/outsource/receive"><div class="adm-card"><h3>Pending reports (sent, not yet received)</h3>'
+                '<div class="os-bar"><div><label>Received by</label>'
+                f'<input type="text" name="received_by" value="{esc(me)}" required></div>'
+                f'<div><label>Date</label><input type="date" name="received_date" value="{_os_today()}"></div>'
+                '<div><button class="adm-btn ok" type="submit">Mark ticked as Received</button></div></div>'
+                '<div class="os-wrap"><table class="adm-table"><thead><tr>'
+                '<th style="width:30px;"><input type="checkbox" onclick="var s=this.checked;document.querySelectorAll(\'.os-ck\').forEach(function(c){c.checked=s})"></th>'
+                '<th>Patient</th><th>Test</th><th>Out Lab</th><th>Sent</th><th>Waiting</th></tr></thead>'
+                f'<tbody>{rows}</tbody></table></div>'
+                '<p class="os-sub" style="margin-top:8px;">Amber = 3+ days, red = 7+ days. Tick the reports that came back, check the receiver name and press the button.</p></div></form>')
+
+    # ------------------------------------------------------------ RECEIVED
+    elif tab == "done":
+        rows_d = _os_fetch_orders(cursor, "Received", lab, q)
+        rows = ""
+        for r in rows_d:
+            rows += (
+                f'<tr><td>{_os_pat_cell(r, esc)}</td><td><b>{esc(r["test_name"])}</b></td><td>{esc(r["lab_name"])}</td>'
+                f'<td>{esc(str(r.get("sent_at") or "")[:10])}</td><td>{esc(str(r.get("received_at") or "")[:10])}</td>'
+                f'<td><b>{esc(r.get("received_by"))}</b></td>'
+                f'<td><form method="post" action="/outsource/unreceive/{r["id"]}" onsubmit="return confirm(\'Move back to Pending Reports?\')" style="margin:0;">'
+                f'<button class="adm-btn sm ghost">Undo</button></form></td></tr>')
+        if not rows:
+            rows = '<tr><td colspan="7" class="adm-empty">No received reports yet.</td></tr>'
+        body = (filter_bar("done")
+                + '<div class="adm-card"><h3>Received reports (latest 500)</h3><div class="os-wrap"><table class="adm-table"><thead><tr>'
+                '<th>Patient</th><th>Test</th><th>Out Lab</th><th>Sent</th><th>Received</th><th>Received by</th><th></th></tr></thead>'
+                f'<tbody>{rows}</tbody></table></div></div>')
+
+    # ------------------------------------------------------------ OUT LABS
+    elif tab == "labs":
+        cursor.execute("SELECT out_lab_id, COUNT(*) FROM outsource_orders GROUP BY out_lab_id")
+        n_orders = {r[0]: r[1] for r in cursor.fetchall()}
+        cursor.execute("SELECT out_lab_id, COUNT(*) FROM outsource_payments GROUP BY out_lab_id")
+        n_pay = {r[0]: r[1] for r in cursor.fetchall()}
+        lrows = ""
+        for l in labs:
+            lid = l["id"]
+            used = (n_orders.get(lid, 0) or 0) + (n_pay.get(lid, 0) or 0)
+            dis = ' disabled title="Has tests or payments recorded - use Deactivate instead"' if used else ""
+            is_act = l.get("active") is None or int(l.get("active")) != 0
+            tog = (f'<button class="adm-btn sm ghost" form="la{lid}">{"Deactivate" if is_act else "Activate"}</button>'
+                   f'<form id="la{lid}" method="post" action="/outsource/lab-active/{lid}"></form>')
+            row_style = "" if is_act else ' style="opacity:.6"'
+            ro = ' readonly title="Locked - this lab already has tests or payments"' if used else ""
+            lock_note = '<div class="os-sub"><i class="fa-solid fa-lock"></i> name &amp; % locked</div>' if used else ""
+            inact_note = "" if is_act else '<div class="os-sub">Inactive - hidden when sending new tests</div>'
+            lrows += (
+                f'<tr{row_style}><td><input type="text" name="name" form="lu{lid}" value="{esc(l["name"])}" required{ro}>{lock_note}{inact_note}</td>'
+                f'<td><input type="number" step="0.01" min="0" max="100" name="commission_pct" form="lu{lid}" value="{float(l.get("commission_pct") or 0):g}" style="width:90px;text-align:right;"{ro}></td>'
+                f'<td><input type="text" name="phone" form="lu{lid}" value="{esc(l.get("phone"))}"></td>'
+                f'<td><input type="text" name="notes" form="lu{lid}" value="{esc(l.get("notes"))}"></td>'
+                f'<td class="adm-n">{n_orders.get(lid, 0)}</td>'
+                f'<td><div class="adm-act"><button class="adm-btn sm" form="lu{lid}">Save</button>{tog}'
+                f'<button class="adm-btn sm del" form="ld{lid}"{dis} onclick="return confirm(\'Delete this out lab?\')">Delete</button>'
+                f'<form id="lu{lid}" method="post" action="/outsource/lab-update/{lid}"></form>'
+                f'<form id="ld{lid}" method="post" action="/outsource/lab-delete/{lid}"></form></div></td></tr>')
+        if not lrows:
+            lrows = '<tr><td colspan="6" class="adm-empty">No out labs yet. Add your first one above.</td></tr>'
+        body = (
+            '<div class="adm-card"><h3>Add Out Lab</h3>'
+            '<form action="/outsource/lab-add" method="post" class="adm-add">'
+            '<div><label>Lab Name</label><input type="text" name="name" required placeholder="e.g. Asiri Central Lab"></div>'
+            '<div><label>Our commission %</label><input type="number" step="0.01" min="0" max="100" name="commission_pct" value="0" required></div>'
+            '<div><label>Phone</label><input type="text" name="phone"></div>'
+            '<div><label>Notes</label><input type="text" name="notes" placeholder="Courier, contact person..."></div>'
+            '<div><button class="adm-btn" type="submit">+ Add Lab</button></div></form></div>'
+            '<div class="adm-card"><h3>Out Labs</h3><div class="os-wrap"><table class="adm-table"><thead><tr>'
+            '<th>Name</th><th>Our commission %</th><th>Phone</th><th>Notes</th><th style="text-align:center;">Tests sent</th><th>Action</th></tr></thead>'
+            f'<tbody>{lrows}</tbody></table></div>'
+            '<p class="os-sub" style="margin-top:8px;">Edit a row and press Save. Once a lab has tests or payments, its name and commission % are locked (phone and notes can still be edited) and it cannot be deleted (its history and balance must stay correct) - press Deactivate to hide it from new sends instead. '
+            'Changing the % only affects tests sent from now on.</p></div>')
+
+    # ------------------------------------------------------------ SUMMARY
+    else:
+        from datetime import timedelta
+        today = datetime.now(SRI_LANKA_TZ).date()
+        period = period if period in ("today", "yesterday", "week", "month", "lastmonth", "all", "custom") else "month"
+        if period == "today":
+            f_d, t_d = today, today
+        elif period == "yesterday":
+            f_d = t_d = today - timedelta(days=1)
+        elif period == "week":
+            f_d, t_d = today - timedelta(days=today.weekday()), today
+        elif period == "month":
+            f_d, t_d = today.replace(day=1), today
+        elif period == "lastmonth":
+            t_d = today.replace(day=1) - timedelta(days=1)
+            f_d = t_d.replace(day=1)
+        elif period == "custom":
+            f_d = datetime.strptime(_os_date(d1 or str(today.replace(day=1))), "%Y-%m-%d").date()
+            t_d = datetime.strptime(_os_date(d2 or str(today)), "%Y-%m-%d").date()
+            if t_d < f_d:
+                f_d, t_d = t_d, f_d
+        else:
+            f_d = t_d = None
+        if f_d:
+            rng_o, rng_a = " AND substr(o.sent_at,1,10) BETWEEN ? AND ?", [str(f_d), str(t_d)]
+            rng_p, rng_pa = " AND substr(pm.paid_at,1,10) BETWEEN ? AND ?", [str(f_d), str(t_d)]
+            label = str(f_d) if f_d == t_d else f"{f_d} to {t_d}"
+        else:
+            rng_o = rng_p = ""
+            rng_a = rng_pa = []
+            label = "All time"
+        lab_o, lab_a = (" AND o.out_lab_id = ?", [lab]) if lab else ("", [])
+        lab_p = " AND pm.out_lab_id = ?" if lab else ""
+
+        # per-lab, selected period
+        cursor.execute(
+            "SELECT o.out_lab_id, COUNT(*), COALESCE(SUM(o.out_price),0), COALESCE(SUM(o.patient_price),0) FROM outsource_orders o "
+            "WHERE o.status IN ('Sent','Received')" + rng_o + lab_o + " GROUP BY o.out_lab_id", rng_a + lab_a)
+        agg = {r[0]: (r[1], float(r[2]), float(r[3])) for r in cursor.fetchall()}
+        # payments in period (per lab) and everything ever (for the running balance)
+        cursor.execute(
+            "SELECT pm.out_lab_id, COALESCE(SUM(pm.amount),0) FROM outsource_payments pm WHERE 1=1" + rng_p + lab_p + " GROUP BY pm.out_lab_id",
+            rng_pa + ([lab] if lab else []))
+        paid_rng = {r[0]: float(r[1]) for r in cursor.fetchall()}
+        cursor.execute("SELECT out_lab_id, COALESCE(SUM(amount),0) FROM outsource_payments GROUP BY out_lab_id")
+        paid_all = {r[0]: float(r[1]) for r in cursor.fetchall()}
+        cursor.execute(
+            "SELECT out_lab_id, COALESCE(SUM(out_price),0) FROM outsource_orders WHERE status IN ('Sent','Received') GROUP BY out_lab_id")
+        pay_all = {r[0]: float(r[1]) for r in cursor.fetchall()}
+
+        tot_n = 0
+        tot_pay = tot_paid = tot_bill = tot_bal = 0.0
+        prow = ""
+        for l in labs:
+            if lab and l["id"] != lab:
+                continue
+            n, pay, bill = agg.get(l["id"], (0, 0.0, 0.0))
+            pr = paid_rng.get(l["id"], 0.0)
+            bal = pay_all.get(l["id"], 0.0) - paid_all.get(l["id"], 0.0)
+            tot_n += n
+            tot_pay += pay
+            tot_paid += pr
+            tot_bill += bill
+            tot_bal += bal
+            prow += (
+                f'<tr><td><b>{esc(l["name"])}</b><div class="os-sub">{float(l.get("commission_pct") or 0):g}% commission</div></td><td class="adm-n">{n}</td>'
+                f'<td class="adm-num">{_os_money(bill)}</td><td class="adm-num">{_os_money(bill - pay)}</td>'
+                f'<td class="adm-num">{_os_money(pay)}</td><td class="adm-num">{_os_money(pr)}</td>'
+                f'<td class="adm-num"><b style="color:{"#b91c1c" if bal > 0.005 else "#166534"}">{_os_money(bal)}</b></td></tr>')
+        if not prow:
+            prow = '<tr><td colspan="7" class="adm-empty">No out labs yet - add one in the Out Labs tab.</td></tr>'
+
+        # test-wise count
+        cursor.execute(
+            "SELECT t.test_name, l.name, COUNT(*), COALESCE(SUM(o.patient_price),0), COALESCE(SUM(o.out_price),0) "
+            "FROM outsource_orders o JOIN tests t ON t.id = o.test_id JOIN out_labs l ON l.id = o.out_lab_id "
+            "WHERE o.status IN ('Sent','Received')" + rng_o + lab_o + " GROUP BY o.test_id, o.out_lab_id ORDER BY COUNT(*) DESC, t.test_name LIMIT 300",
+            rng_a + lab_a)
+        trows = ""
+        for r in cursor.fetchall():
+            trows += (f'<tr><td><b>{esc(r[0])}</b></td><td>{esc(r[1])}</td><td class="adm-n">{r[2]}</td>'
+                      f'<td class="adm-num">{_os_money(r[3])}</td><td class="adm-num">{_os_money(float(r[3]) - float(r[4]))}</td>'
+                      f'<td class="adm-num">{_os_money(r[4])}</td></tr>')
+        if not trows:
+            trows = '<tr><td colspan="6" class="adm-empty">No tests were sent out in this period.</td></tr>'
+
+        # detail list
+        cursor.execute(
+            _OS_ORDER_SQL + "WHERE o.status IN ('Sent','Received')" + rng_o + lab_o + " ORDER BY o.sent_at DESC, o.id DESC LIMIT 300", rng_a + lab_a)
+        srows = ""
+        for r in [dict(x) for x in cursor.fetchall()]:
+            srows += (f'<tr><td>{esc(str(r.get("sent_at") or "")[:10])}</td><td>{_os_pat_cell(r, esc)}</td><td>{esc(r["test_name"])}</td>'
+                      f'<td>{esc(r["lab_name"])}</td>'
+                      f'<td><span class="os-pill {"g" if r["status"] == "Received" else "w"}">{"Received" if r["status"] == "Received" else "Pending"}</span></td>'
+                      f'<td class="adm-num">{_os_money(r["patient_price"])}</td>'
+                      f'<td class="adm-num">{_os_money(float(r["patient_price"] or 0) - float(r["out_price"] or 0))}</td>'
+                      f'<td class="adm-num">{_os_money(r["out_price"])}</td></tr>')
+        if not srows:
+            srows = '<tr><td colspan="8" class="adm-empty">Nothing in this period.</td></tr>'
+
+        # payments history
+        cursor.execute(
+            "SELECT pm.*, l.name AS lab_name FROM outsource_payments pm JOIN out_labs l ON l.id = pm.out_lab_id WHERE 1=1"
+            + rng_p + lab_p + " ORDER BY pm.id DESC LIMIT 100", rng_pa + ([lab] if lab else []))
+        hist = ""
+        for pm in [dict(r) for r in cursor.fetchall()]:
+            hist += (f'<tr><td>{esc(str(pm.get("paid_at") or "")[:10])}</td><td>{esc(pm["lab_name"])}</td>'
+                     f'<td class="adm-num">{_os_money(pm["amount"])}</td><td>{esc(pm.get("note") or "")}</td><td class="os-sub">{esc(pm.get("paid_by") or "")}</td>'
+                     f'<td><form method="post" action="/outsource/pay-delete/{pm["id"]}" onsubmit="return confirm(\'Delete this payment entry?\')" style="margin:0;">'
+                     f'<button class="adm-btn sm del">Delete</button></form></td></tr>')
+        if not hist:
+            hist = '<tr><td colspan="6" class="adm-empty">No payments in this period.</td></tr>'
+
+        def popt(v, t):
+            return f'<option value="{v}"{" selected" if period == v else ""}>{t}</option>'
+        cust = "" if period == "custom" else ' style="display:none;"'
+        fdv = str(f_d) if f_d else str(today.replace(day=1))
+        tdv = str(t_d) if t_d else str(today)
+        flt = (
+            '<form method="get" action="/outsource" class="os-bar"><input type="hidden" name="tab" value="summary">'
+            f'<div><label>Out Lab</label><select name="lab"><option value="0">All labs</option>{lab_opts}</select></div>'
+            '<div><label>Period</label><select name="period" id="osPer" onchange="document.querySelectorAll(\'.os-cu\').forEach(function(e){e.style.display=this.value===\'custom\'?\'\':\'none\'}.bind(this))">'
+            + popt("today", "Today") + popt("yesterday", "Yesterday") + popt("week", "This week") + popt("month", "This month")
+            + popt("lastmonth", "Last month") + popt("custom", "Custom range") + popt("all", "All time") + '</select></div>'
+            f'<div class="os-cu"{cust}><label>From</label><input type="date" name="d1" value="{fdv}"></div>'
+            f'<div class="os-cu"{cust}><label>To</label><input type="date" name="d2" value="{tdv}"></div>'
+            '<div><button class="adm-btn" type="submit">Show</button></div></form>')
+
+        lname = next((l["name"] for l in labs if l["id"] == lab), "All labs")
+        body = (
+            flt +
+            f'<div class="os-sub" style="margin:-4px 0 8px;"><b>{esc(lname)}</b> &middot; {esc(label)} &middot; by date sent</div>'
+            '<div class="os-cards">'
+            f'<div class="os-stat"><span>Tests sent out</span><b>{tot_n}</b></div>'
+            f'<div class="os-stat"><span>Billed to patients</span><b>{_os_money(tot_bill)}</b></div>'
+            f'<div class="os-stat"><span>Our commission (in sales)</span><b>{_os_money(tot_bill - tot_pay)}</b></div>'
+            f'<div class="os-stat"><span>To pay out labs</span><b>{_os_money(tot_pay)}</b></div>'
+            f'<div class="os-stat"><span>Paid in this period</span><b>{_os_money(tot_paid)}</b></div>'
+            f'<div class="os-stat bad"><span>Balance to pay (all time)</span><b>{_os_money(tot_bal)}</b></div></div>'
+            '<div class="adm-card"><h3>By Out Lab</h3><div class="os-wrap"><table class="adm-table"><thead><tr>'
+            '<th>Out Lab</th><th style="text-align:center;">Tests</th><th class="adm-num">Billed</th><th class="adm-num">Our commission</th>'
+            '<th class="adm-num">To pay lab</th><th class="adm-num">Paid</th><th class="adm-num">Balance (all time)</th></tr></thead>'
+            f'<tbody>{prow}</tbody></table></div>'
+            '<p class="os-sub" style="margin-top:8px;">Balance = everything owed to the lab so far minus everything paid so far, so it does not depend on the period. Only the commission is added to Sales &amp; Finance.</p></div>'
+            '<div class="adm-card"><h3>Test-wise count</h3><div class="os-wrap"><table class="adm-table"><thead><tr>'
+            '<th>Test</th><th>Out Lab</th><th style="text-align:center;">Count</th><th class="adm-num">Billed</th><th class="adm-num">Our commission</th><th class="adm-num">To pay lab</th></tr></thead>'
+            f'<tbody>{trows}</tbody></table></div></div>'
+            '<div class="adm-card"><h3>Record a payment to an out lab</h3><form action="/outsource/pay" method="post" class="adm-add">'
+            f'<div><label>Out Lab</label><select name="out_lab_id" required><option value="">- Select -</option>{act_opts}</select></div>'
+            '<div><label>Amount</label><input type="number" step="0.01" min="0.01" name="amount" required></div>'
+            f'<div><label>Date</label><input type="date" name="paid_at" value="{_os_today()}"></div>'
+            '<div><label>Note</label><input type="text" name="note" placeholder="Cash / bank ref..."></div>'
+            '<div><button class="adm-btn" type="submit">Save Payment</button></div></form></div>'
+            '<div class="adm-card"><h3>Payments in this period</h3><div class="os-wrap"><table class="adm-table"><thead><tr>'
+            '<th>Date</th><th>Out Lab</th><th class="adm-num">Amount</th><th>Note</th><th>By</th><th></th></tr></thead>'
+            f'<tbody>{hist}</tbody></table></div></div>'
+            '<div class="adm-card"><h3>Tests sent (detail, latest 300)</h3><div class="os-wrap"><table class="adm-table"><thead><tr>'
+            '<th>Sent</th><th>Patient</th><th>Test</th><th>Out Lab</th><th>Report</th><th class="adm-num">Billed</th><th class="adm-num">Our commission</th><th class="adm-num">To pay lab</th></tr></thead>'
+            f'<tbody>{srows}</tbody></table></div></div>')
+
+    conn.close()
+    return _os_shell(body, msg, bool(err), tab=tab, counts=counts)
+
+@app.get("/outsource/patient/{pid}", response_class=HTMLResponse)
+def outsource_patient(request: Request, pid: int, msg: str = "", err: int = 0):
+    denied = _os_denied(request)
+    if denied:
+        return denied
+    esc = lambda v: html.escape(str(v if v is not None else ""), quote=True)
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    _ensure_outsource_tables(cursor)
+    cursor.execute("SELECT * FROM patients WHERE id = ?", (pid,))
+    prow = cursor.fetchone()
+    if not prow:
+        conn.close()
+        return _os_shell('<div class="adm-card">Patient not found.</div>', tab="patients", counts={})
+    p = dict(prow)
+    labs = _os_labs(cursor)
+    cursor.execute(
+        "SELECT pat.test_id, t.test_name, t.specimen, MIN(COALESCE(pat.price_override, t.price, 0)) AS price "
+        "FROM patient_assigned_tests pat JOIN tests t ON t.id = pat.test_id WHERE pat.patient_id = ? "
+        "GROUP BY pat.test_id ORDER BY MIN(pat.id)", (pid,))
+    tests = [dict(r) for r in cursor.fetchall()]
+    cursor.execute(_OS_ORDER_SQL + "WHERE o.patient_id = ? AND o.status IN ('Sent','Received')", (pid,))
+    orders = {r["test_id"]: r for r in (dict(x) for x in cursor.fetchall())}
+    # remember the last lab + commission used for each test
+    last = {}
+    if tests:
+        ids = [t["test_id"] for t in tests]
+        cursor.execute(
+            "SELECT test_id, out_lab_id, COALESCE(patient_price,0) - COALESCE(out_price,0) FROM outsource_orders "
+            "WHERE status IN ('Sent','Received') AND test_id IN (" + ",".join("?" * len(ids)) + ") ORDER BY id", ids)
+        for r in cursor.fetchall():
+            last[r[0]] = (r[1], float(r[2]))
+    counts = _os_counts(cursor)
+    conn.close()
+
+    who = (str(p.get("title") or "") + " " + str(p.get("name") or "")).strip()
+    rows = ""
+    can_send = False
+    for t in tests:
+        tid = t["test_id"]
+        price = float(t["price"] or 0)
+        o = orders.get(tid)
+        if o:
+            comm = float(o["patient_price"] or 0) - float(o["out_price"] or 0)
+            if o["status"] == "Received":
+                st = f'<span class="os-pill g">Received</span><div class="os-sub">{esc(o.get("received_by"))} - {esc(str(o.get("received_at") or "")[:10])}</div>'
+                act = ""
+            else:
+                st = '<span class="os-pill w">Awaiting report</span>'
+                act = (f'<form method="post" action="/outsource/remove/{o["id"]}" onsubmit="return confirm(\'Remove this out-lab entry?\')" style="margin:0;">'
+                       '<button class="adm-btn sm del">Remove</button></form>')
+            rows += (f'<tr><td></td><td><b>{esc(t["test_name"])}</b><div class="os-sub">{esc(t.get("specimen") or "")}</div></td>'
+                     f'<td class="adm-num">{_os_money(price)}</td><td>{esc(o["lab_name"])}<div class="os-sub">sent {esc(str(o.get("sent_at") or "")[:10])}</div></td>'
+                     f'<td class="adm-num">{_os_money(comm)}</td><td class="adm-num"><b>{_os_money(o["out_price"])}</b></td><td>{st}</td><td>{act}</td></tr>')
+        else:
+            can_send = True
+            rows += (f'<tr><td><input type="checkbox" name="test_ids" value="{tid}" class="os-pick" data-name="{esc(t["test_name"])}" data-price="{price:.2f}"></td>'
+                     f'<td><b>{esc(t["test_name"])}</b><div class="os-sub">{esc(t.get("specimen") or "")}</div></td>'
+                     f'<td class="adm-num">{_os_money(price)}</td><td class="os-sub">Not sent</td>'
+                     f'<td class="adm-num os-c">-</td><td class="adm-num os-bal os-b">-</td><td></td><td></td></tr>')
+    if not rows:
+        rows = '<tr><td colspan="8" class="adm-empty">This patient has no tests.</td></tr>'
+
+    lab_default = next((lc[0] for tid, lc in last.items() if tid in {t["test_id"] for t in tests}), 0)
+    labs = [l for l in labs if l.get("active") is None or int(l.get("active")) != 0]
+    lab_opts = "".join(
+        f'<option value="{l["id"]}" data-pct="{float(l.get("commission_pct") or 0):g}"{" selected" if l["id"] == lab_default else ""}>'
+        f'{esc(l["name"])} ({float(l.get("commission_pct") or 0):g}%)</option>' for l in labs)
+    cancelled = int(p.get("is_cancelled") or 0)
+    if cancelled:
+        bill = '<div class="os-bill"><div class="adm-msg err" style="margin:0;">This bill is cancelled - out-lab entries cannot be added.</div></div>'
+    elif not can_send:
+        bill = '<div class="os-bill"><h3>Out Lab Bill</h3><div class="os-sub">All tests of this patient are already sent out.</div></div>'
+    elif not labs:
+        bill = '<div class="os-bill"><div class="adm-msg err" style="margin:0;">Add an out lab first (Out Labs tab).</div></div>'
+    else:
+        bill = (
+            '<div class="os-bill"><h3>Out Lab Bill</h3>'
+            f'<div><label>Out Lab</label><select name="out_lab_id" id="osLab" required style="width:100%;"><option value="" data-pct="0">- Select lab -</option>{lab_opts}</select></div>'
+            f'<div style="margin-top:8px;"><label>Sent date</label><input type="date" name="sent_date" value="{_os_today()}" style="width:100%;"></div>'
+            '<div style="margin:12px 0 4px;font-size:11.5px;font-weight:800;text-transform:uppercase;letter-spacing:.3px;color:var(--muted,#64748b);">Selected tests</div>'
+            '<div id="osItems"><span class="os-sub">Tick tests on the left</span></div>'
+            '<div class="os-bl"><span>Total (bill price)</span><span id="osTot">0.00</span></div>'
+            '<div class="os-bl"><span>Commission rate</span><span id="osPct">0%</span></div>'
+            '<div class="os-bl ok"><span>Our commission</span><span id="osCom">0.00</span></div>'
+            '<div class="os-bl big pay"><span>Pay to out lab</span><span id="osPay">0.00</span></div>'
+            '<button class="adm-btn" type="submit" style="width:100%;margin-top:12px;">Save &amp; mark as sent</button></div>')
+    js = """<script>
+function osFmt(n){return n.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});}
+function osCalc(){
+ var sel=document.getElementById('osLab'); if(!sel) return;
+ var pct=parseFloat(sel.options[sel.selectedIndex].dataset.pct)||0, tot=0, com=0, items='';
+ document.querySelectorAll('.os-pick').forEach(function(ck){
+  var tr=ck.closest('tr'), c=tr.querySelector('.os-c'), b=tr.querySelector('.os-b');
+  if(ck.checked){var p=parseFloat(ck.dataset.price)||0, cm=Math.round(p*pct)/100; tot+=p; com+=cm;
+   c.textContent=osFmt(cm); b.textContent=osFmt(p-cm); items+='<div><span>'+ck.dataset.name+'</span><span>'+osFmt(p)+'</span></div>';}
+  else{c.textContent='-'; b.textContent='-';}
+ });
+ document.getElementById('osItems').innerHTML=items||'<span class="os-sub">Tick tests on the left</span>';
+ document.getElementById('osTot').textContent=osFmt(tot); document.getElementById('osPct').textContent=pct+'%';
+ document.getElementById('osCom').textContent=osFmt(com); document.getElementById('osPay').textContent=osFmt(tot-com);
+}
+document.querySelectorAll('.os-pick').forEach(function(c){c.addEventListener('change',osCalc);});
+var _l=document.getElementById('osLab'); if(_l) _l.addEventListener('change',osCalc); osCalc();
+</script>"""
+    body = (
+        '<div class="adm-card"><div class="os-pt">'
+        f'<span><b>#{pid} {esc(who)}</b></span><span class="os-sub">{esc(p.get("phone") or "")}</span>'
+        f'<span class="os-sub">Registered {esc(str(p.get("created_at") or "")[:16])}</span>'
+        f'<a class="adm-btn sm ghost" href="/patient-results/{pid}">Open results page</a>'
+        '<a class="adm-btn sm ghost" href="/outsource?tab=patients">&larr; Back to patients</a></div>'
+        '<form method="post" action="/outsource/send/' + str(pid) + '"><div class="os-split"><div>'
+        '<div class="os-wrap"><table class="adm-table"><thead><tr><th style="width:30px;"></th><th>Test</th>'
+        '<th class="adm-num">Bill price</th><th>Out lab</th><th class="adm-num">Our commission</th><th class="adm-num">To pay lab</th><th>Status</th><th></th></tr></thead>'
+        f'<tbody>{rows}</tbody></table></div>'
+        '<p class="os-sub" style="margin-top:8px;">Tick the tests that go out and choose the lab. Our commission is worked out from the lab\'s commission %, '
+        'the rest is what we pay the out lab. Only the commission is added to your sales.</p></div>'
+        + bill + '</div></form></div>' + js)
+    return _os_shell(body, msg, bool(err), tab="patients", counts=counts)
+
+@app.post("/outsource/send/{pid}")
+async def outsource_send(request: Request, pid: int):
+    denied = _os_denied(request)
+    if denied:
+        return denied
+    back = f"/outsource/patient/{pid}"
+    form = await request.form()
+    picked = [int(x) for x in form.getlist("test_ids") if str(x).isdigit()]
+    try:
+        lab_id = int(form.get("out_lab_id") or 0)
+    except Exception:
+        lab_id = 0
+    if not picked:
+        return _os_back("", "Tick at least one test.", True, back)
+    if not lab_id:
+        return _os_back("", "Choose the out lab.", True, back)
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    _ensure_outsource_tables(cursor)
+    cursor.execute("SELECT COALESCE(is_cancelled, 0) FROM patients WHERE id = ?", (pid,))
+    prow = cursor.fetchone()
+    if not prow or prow[0]:
+        conn.close()
+        return _os_back("", "Patient not found or bill cancelled.", True, back)
+    cursor.execute("SELECT COALESCE(commission_pct, 0) FROM out_labs WHERE id = ? AND COALESCE(active, 1) != 0", (lab_id,))
+    lrow = cursor.fetchone()
+    if not lrow:
+        conn.close()
+        return _os_back("", "Lab not found.", True, back)
+    pct = min(100.0, max(0.0, float(lrow[0] or 0)))
+    cursor.execute(
+        "SELECT pat.test_id, MIN(COALESCE(pat.price_override, t.price, 0)) FROM patient_assigned_tests pat "
+        "JOIN tests t ON t.id = pat.test_id WHERE pat.patient_id = ? GROUP BY pat.test_id", (pid,))
+    prices = {r[0]: float(r[1] or 0) for r in cursor.fetchall()}
+    d = _os_date(form.get("sent_date"))
+    saved = 0
+    for tid in picked:
+        if tid not in prices:
+            continue
+        price = prices[tid]
+        comm = round(price * pct / 100.0, 2)
+        cursor.execute("SELECT status FROM outsource_orders WHERE patient_id = ? AND test_id = ?", (pid, tid))
+        ex = cursor.fetchone()
+        if ex and ex[0] in ("Sent", "Received"):
+            continue
+        cursor.execute("DELETE FROM outsource_orders WHERE patient_id = ? AND test_id = ?", (pid, tid))
+        cursor.execute(
+            "INSERT INTO outsource_orders (patient_id, test_id, out_lab_id, out_price, patient_price, status, sent_at, created_at) "
+            "VALUES (?, ?, ?, ?, ?, 'Sent', ?, datetime('now'))",
+            (pid, tid, lab_id, round(price - comm, 2), price, d))
+        saved += 1
+    conn.commit()
+    conn.close()
+    return _os_back("", f"{saved} test(s) saved as sent to the out lab.", False, back)
+
+@app.post("/outsource/remove/{oid}")
+def outsource_remove(request: Request, oid: int):
+    denied = _os_denied(request)
+    if denied:
+        return denied
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    cursor.execute("SELECT patient_id FROM outsource_orders WHERE id = ? AND status = 'Sent'", (oid,))
+    r = cursor.fetchone()
+    if r:
+        cursor.execute("DELETE FROM outsource_orders WHERE id = ?", (oid,))
+        conn.commit()
+    conn.close()
+    if not r:
+        return _os_back("patients", "Entry not found (received entries must be undone first).", True)
+    return _os_back("", "Removed.", False, f"/outsource/patient/{r[0]}")
+
+@app.post("/outsource/receive")
+async def outsource_receive(request: Request):
+    denied = _os_denied(request)
+    if denied:
+        return denied
+    form = await request.form()
+    ids = [int(x) for x in form.getlist("ids") if str(x).isdigit()]
+    who = _adm_clean(form.get("received_by"))
+    if not ids:
+        return _os_back("pending", "Tick at least one report.", True)
+    if not who:
+        return _os_back("pending", "Enter the name of the person who received the report.", True)
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    cursor.execute(
+        "UPDATE outsource_orders SET status = 'Received', received_at = ?, received_by = ? WHERE status = 'Sent' AND id IN (" + ",".join("?" * len(ids)) + ")",
+        [_os_date(form.get("received_date")), who] + ids)
+    conn.commit()
+    conn.close()
+    return _os_back("pending", f"{len(ids)} report(s) marked as received.")
+
+@app.post("/outsource/unreceive/{oid}")
+def outsource_unreceive(request: Request, oid: int):
+    denied = _os_denied(request)
+    if denied:
+        return denied
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    cursor.execute("UPDATE outsource_orders SET status = 'Sent', received_at = NULL, received_by = NULL WHERE id = ? AND status = 'Received'", (oid,))
+    conn.commit()
+    conn.close()
+    return _os_back("done", "Moved back to Pending Reports.")
+
+@app.post("/outsource/lab-add")
+def outsource_lab_add(request: Request, name: str = Form(""), phone: str = Form(""), notes: str = Form(""), commission_pct: str = Form("0")):
+    denied = _os_denied(request)
+    if denied:
+        return denied
+    name = _adm_clean(name)
+    if not name:
+        return _os_back("labs", "Lab name is required.", True)
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    _ensure_outsource_tables(cursor)
+    cursor.execute("SELECT 1 FROM out_labs WHERE LOWER(name) = LOWER(?)", (name,))
+    if cursor.fetchone():
+        conn.close()
+        return _os_back("labs", "That lab already exists.", True)
+    cursor.execute("INSERT INTO out_labs (name, phone, notes, commission_pct) VALUES (?, ?, ?, ?)",
+                   (name, _adm_clean(phone), _adm_clean(notes), min(100.0, _os_float(commission_pct))))
+    conn.commit()
+    conn.close()
+    return _os_back("labs", "Out lab added.")
+
+@app.post("/outsource/lab-update/{lab_id}")
+def outsource_lab_update(request: Request, lab_id: int, name: str = Form(""), phone: str = Form(""), notes: str = Form(""), commission_pct: str = Form("0")):
+    denied = _os_denied(request)
+    if denied:
+        return denied
+    name = _adm_clean(name)
+    if not name:
+        return _os_back("labs", "Lab name is required.", True)
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    cursor.execute("SELECT 1 FROM out_labs WHERE LOWER(name) = LOWER(?) AND id != ?", (name, lab_id))
+    if cursor.fetchone():
+        conn.close()
+        return _os_back("labs", "Another lab already uses that name.", True)
+    cursor.execute(
+        "SELECT (SELECT COUNT(*) FROM outsource_orders WHERE out_lab_id = ?) + (SELECT COUNT(*) FROM outsource_payments WHERE out_lab_id = ?)",
+        (lab_id, lab_id))
+    if (cursor.fetchone()[0] or 0) > 0:
+        # name and commission % are locked once the lab has history
+        cursor.execute("UPDATE out_labs SET phone = ?, notes = ? WHERE id = ?", (_adm_clean(phone), _adm_clean(notes), lab_id))
+        conn.commit()
+        conn.close()
+        return _os_back("labs", "Phone and notes saved. Name and commission % are locked because this lab already has tests or payments.")
+    cursor.execute("UPDATE out_labs SET name = ?, phone = ?, notes = ?, commission_pct = ? WHERE id = ?",
+                   (name, _adm_clean(phone), _adm_clean(notes), min(100.0, _os_float(commission_pct)), lab_id))
+    conn.commit()
+    conn.close()
+    return _os_back("labs", "Out lab updated. New sends use the new %; tests already sent keep their amounts.")
+
+@app.post("/outsource/lab-active/{lab_id}")
+def outsource_lab_active(request: Request, lab_id: int):
+    denied = _os_denied(request)
+    if denied:
+        return denied
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    cursor.execute("UPDATE out_labs SET active = CASE WHEN COALESCE(active, 1) = 0 THEN 1 ELSE 0 END WHERE id = ?", (lab_id,))
+    conn.commit()
+    conn.close()
+    return _os_back("labs", "Lab status changed.")
+
+@app.post("/outsource/lab-delete/{lab_id}")
+def outsource_lab_delete(request: Request, lab_id: int):
+    denied = _os_denied(request)
+    if denied:
+        return denied
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    cursor.execute(
+        "SELECT (SELECT COUNT(*) FROM outsource_orders WHERE out_lab_id = ?) + (SELECT COUNT(*) FROM outsource_payments WHERE out_lab_id = ?)",
+        (lab_id, lab_id))
+    if (cursor.fetchone()[0] or 0) > 0:
+        conn.close()
+        return _os_back("labs", "This lab has tests or payments recorded and cannot be deleted.", True)
+    cursor.execute("DELETE FROM out_labs WHERE id = ?", (lab_id,))
+    conn.commit()
+    conn.close()
+    return _os_back("labs", "Out lab deleted.")
+
+@app.post("/outsource/pay")
+def outsource_pay(request: Request, out_lab_id: int = Form(0), amount: str = Form(""), paid_at: str = Form(""), note: str = Form("")):
+    denied = _os_denied(request)
+    if denied:
+        return denied
+    amt = _os_float(amount)
+    if not out_lab_id or amt <= 0:
+        return _os_back("summary", "Choose a lab and enter an amount.", True)
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    cursor.execute("SELECT 1 FROM out_labs WHERE id = ?", (out_lab_id,))
+    if not cursor.fetchone():
+        conn.close()
+        return _os_back("summary", "Lab not found.", True)
+    cursor.execute("INSERT INTO outsource_payments (out_lab_id, amount, paid_at, note, paid_by) VALUES (?, ?, ?, ?, ?)",
+                   (out_lab_id, amt, _os_date(paid_at), _adm_clean(note), get_current_user(request).get("username") or ""))
+    conn.commit()
+    conn.close()
+    return _os_back("summary", "Payment recorded.")
+
+@app.post("/outsource/pay-delete/{pid}")
+def outsource_pay_delete(request: Request, pid: int):
+    denied = _os_denied(request)
+    if denied:
+        return denied
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    cursor.execute("DELETE FROM outsource_payments WHERE id = ?", (pid,))
+    conn.commit()
+    conn.close()
+    return _os_back("summary", "Payment deleted.")
+
+def _os_patient_panel(cursor, patient_id: int) -> str:
+    """Small card for the patient result page listing tests sent to an out lab."""
+    try:
+        cursor.execute(_OS_ORDER_SQL + "WHERE o.patient_id = ? AND o.status IN ('Sent','Received') ORDER BY o.id", (patient_id,))
+        rows = [dict(r) for r in cursor.fetchall()]
+    except Exception:
+        return ""
+    if not rows:
+        return ""
+    esc = lambda v: html.escape(str(v if v is not None else ""), quote=True)
+    items = ""
+    for r in rows:
+        st = r["status"]
+        pill = "background:#dcfce7;color:#166534;" if st == "Received" else "background:#fef3c7;color:#92400e;"
+        if st == "Received":
+            extra = f'received by {esc(r.get("received_by"))} on {esc(str(r.get("received_at") or "")[:10])}'
+        else:
+            extra = f'sent {esc(str(r.get("sent_at") or "")[:10])} - waiting for report'
+        items += (f'<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:5px 0;border-top:1px solid #e2e8f0;font-size:12.5px;">'
+                  f'<b>{esc(r["test_name"])}</b> <span style="color:#64748b;">&rarr; {esc(r["lab_name"])}</span>'
+                  f'<span style="{pill}padding:1px 9px;border-radius:10px;font-size:11px;font-weight:800;">{esc("Report received" if st == "Received" else "Out lab - pending")}</span>'
+                  f'<span style="color:#64748b;">{extra}</span></div>')
+    return ('<div style="background:#fff;border:1px solid #c3d2ea;border-radius:10px;padding:10px 14px;margin-bottom:14px;">'
+            '<div style="font-weight:800;color:#0d47a1;font-size:13px;margin-bottom:4px;"><i class="fa-solid fa-truck-medical"></i> Tests sent to out lab '
+            f'<a href="/outsource/patient/{int(patient_id)}" style="font-weight:600;font-size:12px;margin-left:8px;">manage</a></div>'
+            + items + '</div>')
+
+@app.post("/update-center/{center_id}")
+def update_center(center_id: int, request: Request, location: str = Form(""), phone: str = Form("")):
+    if not user_has_access(get_current_user(request), "manage_centers"):
+        return render_locked_page("Manage Centers")
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    cursor.execute("UPDATE collecting_centers SET location = ?, phone = ? WHERE id = ?",
+                   (_adm_clean(location), _adm_clean(phone), center_id))
+    conn.commit()
+    conn.close()
+    return _adm_back("/manage-centers", "Saved.")
+
+
+@app.get("/manage-lookups", response_class=HTMLResponse)
+def manage_lookups(request: Request, msg: str = ""):
+    current_user = get_current_user(request)
+    if not user_has_access(current_user, "manage_tests"):
+        return render_locked_page("Manage Tests")
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    _lk_ensure_table(cursor)
+    _lk_sync(cursor)
+    conn.commit()
+
+    sections = ""
+    for kind, label in _LOOKUP_KINDS.items():
+        cursor.execute(
+            f"SELECT LOWER(TRIM({kind})), COUNT(*) FROM tests WHERE {kind} IS NOT NULL AND TRIM({kind}) != '' GROUP BY LOWER(TRIM({kind}))")
+        counts = {r[0]: r[1] for r in cursor.fetchall()}
+        cursor.execute("SELECT id, name, COALESCE(code, '') FROM test_lookups WHERE kind = ? ORDER BY sort_order, LOWER(name)", (kind,))
+        rows = cursor.fetchall()
+        body = ""
+        for r in rows:
+            rid, name, code = r[0], r[1], r[2]
+            n = counts.get(name.lower(), 0)
+            others = "".join(
+                f'<option value="{o[0]}">{html.escape(o[1])}</option>' for o in rows if o[0] != rid)
+            merge_form = (
+                f'<form method="post" action="/lookups/merge" class="lk-inline" onsubmit="return confirm(\'Move all {n} test(s) to the selected {html.escape(label.lower())} and remove this one?\')">'
+                f'<input type="hidden" name="id" value="{rid}"><select name="into_id" required><option value="">Merge into...</option>{others}</select>'
+                '<button class="lk-btn">Merge</button></form>') if others else ""
+            delete_form = (
+                f'<form method="post" action="/lookups/delete" class="lk-inline" onsubmit="return confirm(\'Delete this {html.escape(label.lower())}?\')">'
+                f'<input type="hidden" name="id" value="{rid}"><button class="lk-btn lk-del">Delete</button></form>') if n == 0 else ""
+            body += (
+                '<tr>'
+                f'<td><form method="post" action="/lookups/rename" class="lk-inline"><input type="hidden" name="id" value="{rid}">'
+                f'<input type="text" name="new_name" value="{html.escape(name, quote=True)}" required>'
+                f'<input type="text" name="code" value="{html.escape(code, quote=True)}" placeholder="Code" class="lk-code">'
+                '<button class="lk-btn lk-save">Save</button></form></td>'
+                f'<td class="lk-n">{n}</td><td>{merge_form}</td><td>{delete_form}</td></tr>')
+        if not body:
+            body = '<tr><td colspan="4" style="color:#64748b;">Nothing here yet.</td></tr>'
+        sections += (
+            f'<div class="lk-card"><h3>{html.escape(label)}s</h3>'
+            '<table class="lk-table"><thead><tr><th>Name &amp; code</th><th>Tests</th><th>Merge duplicate</th><th></th></tr></thead>'
+            f'<tbody>{body}</tbody></table>'
+            f'<form method="post" action="/lookups/add" class="lk-inline lk-add"><input type="hidden" name="kind" value="{kind}">'
+            f'<input type="text" name="name" placeholder="New {html.escape(label.lower())} name" required>'
+            '<input type="text" name="code" placeholder="Code (optional)" class="lk-code">'
+            '<button class="lk-btn lk-save">+ Add</button></form></div>')
+    conn.close()
+
+    banner = f'<div class="lk-msg">{html.escape(msg)}</div>' if msg else ""
+    return HTMLResponse(f"""<!DOCTYPE html>
+<html><head><meta charset="UTF-8"><title>Departments and Specimens</title>
+<style>
+.lk-wrap {{ max-width: 1000px; }}
+.lk-msg {{ background:#e8f5e9; color:#166534; border:1px solid #bbf7d0; padding:8px 12px; border-radius:8px; margin-bottom:12px; font-weight:600; font-size:13px; }}
+.lk-note {{ color:#64748b; font-size:13px; margin:0 0 14px; }}
+.lk-grid {{ display:grid; grid-template-columns: minmax(0,1fr); gap:16px; }}
+.lk-card {{ background:#fff; border:1px solid #e3eaf6; border-radius:12px; padding:14px 16px; box-shadow:0 2px 10px rgba(13,71,161,.06); }}
+.lk-card h3 {{ margin:0 0 10px; color:#0d47a1; font-size:16px; }}
+.lk-table {{ width:100%; border-collapse:collapse; font-size:13px; }}
+.lk-table th {{ text-align:left; background:#0d47a1; color:#fff; padding:7px 8px; font-size:12px; }}
+.lk-table td {{ padding:6px 8px; border-bottom:1px solid #eef2f8; vertical-align:middle; }}
+.lk-n {{ text-align:center; font-weight:700; color:#0d47a1; }}
+.lk-inline {{ display:flex; gap:6px; align-items:center; margin:0; }}
+.lk-inline input[type=text], .lk-inline select {{ height:32px; padding:4px 8px; border:1px solid #cbd5e1; border-radius:7px; font-size:13px; box-sizing:border-box; min-width:0; }}
+.lk-inline input[name=new_name], .lk-inline input[name=name] {{ flex:1; }}
+.lk-code {{ width:80px; flex:none; }}
+.lk-btn {{ height:32px; padding:0 12px; border:1px solid #cbd5e1; background:#f1f5f9; color:#334155; border-radius:7px; font-weight:700; font-size:12px; cursor:pointer; }}
+.lk-save {{ background:#0d47a1; color:#fff; border-color:#0d47a1; }}
+.lk-del {{ background:#fff; color:#b91c1c; border-color:#fecaca; }}
+.lk-add {{ margin-top:12px; padding-top:12px; border-top:1px dashed #dbe4ef; }}
+</style></head><body>
+<div class="lk-wrap">
+<a href="/manage-tests" class="back-link">&larr; Back to Test Categories</a>
+<h2>Departments and Specimens</h2>
+{banner}
+<p class="lk-note">These lists feed the dropdowns on the Create / Edit Test Category forms. Rename or merge a duplicate here and every test using it is updated in one go.</p>
+<div class="lk-grid">{sections}</div>
+</div>
+</body></html>""")
+
+def _lk_back(msg: str):
+    return RedirectResponse(url="/manage-lookups?msg=" + quote(msg), status_code=303)
+
+def _lk_guard(request: Request):
+    return user_has_access(get_current_user(request), "manage_tests")
+
+@app.post("/lookups/add")
+def lookups_add(request: Request, kind: str = Form(...), name: str = Form(...), code: str = Form("")):
+    if not _lk_guard(request):
+        return render_locked_page("Manage Tests")
+    if kind not in _LOOKUP_KINDS:
+        return _lk_back("Unknown list.")
+    conn = get_db_connection(); cursor = conn.cursor()
+    _lk_ensure_table(cursor)
+    canon = _lk_canon(cursor, kind, name)
+    if canon and _lk_norm(code):
+        cursor.execute("UPDATE test_lookups SET code = ? WHERE kind = ? AND name = ? COLLATE NOCASE", (_lk_norm(code)[:12].upper(), kind, canon))
+    conn.commit(); conn.close()
+    return _lk_back(f"Saved: {canon}" if canon else "Name is required.")
+
+def _lk_move_tests(cursor, kind, old_name, new_name):
+    cursor.execute(f"UPDATE tests SET {kind} = ? WHERE LOWER(TRIM({kind})) = LOWER(?)", (new_name, _lk_norm(old_name)))
+
+@app.post("/lookups/rename")
+def lookups_rename(request: Request, id: int = Form(...), new_name: str = Form(...), code: str = Form("")):
+    if not _lk_guard(request):
+        return render_locked_page("Manage Tests")
+    conn = get_db_connection(); cursor = conn.cursor()
+    cursor.execute("SELECT kind, name FROM test_lookups WHERE id = ?", (id,))
+    row = cursor.fetchone()
+    new_name = _lk_norm(new_name)
+    if not row or not new_name:
+        conn.close(); return _lk_back("Nothing changed.")
+    kind, old = row[0], row[1]
+    cursor.execute("SELECT id, name FROM test_lookups WHERE kind = ? AND name = ? COLLATE NOCASE AND id <> ?", (kind, new_name, id))
+    clash = cursor.fetchone()
+    if clash:
+        # Renaming onto an existing entry = merging into it.
+        _lk_move_tests(cursor, kind, old, clash[1])
+        cursor.execute("DELETE FROM test_lookups WHERE id = ?", (id,))
+        msg = f"Merged '{old}' into '{clash[1]}'."
+    else:
+        cursor.execute("UPDATE test_lookups SET name = ?, code = ? WHERE id = ?", (new_name, _lk_norm(code)[:12].upper(), id))
+        if new_name != old:
+            _lk_move_tests(cursor, kind, old, new_name)
+        msg = f"Saved: {new_name}"
+    conn.commit(); conn.close()
+    return _lk_back(msg)
+
+@app.post("/lookups/merge")
+def lookups_merge(request: Request, id: int = Form(...), into_id: int = Form(...)):
+    if not _lk_guard(request):
+        return render_locked_page("Manage Tests")
+    conn = get_db_connection(); cursor = conn.cursor()
+    cursor.execute("SELECT kind, name FROM test_lookups WHERE id = ?", (id,))
+    a = cursor.fetchone()
+    cursor.execute("SELECT kind, name FROM test_lookups WHERE id = ?", (into_id,))
+    b = cursor.fetchone()
+    if not a or not b or a[0] != b[0] or id == into_id:
+        conn.close(); return _lk_back("Nothing changed.")
+    _lk_move_tests(cursor, a[0], a[1], b[1])
+    cursor.execute("DELETE FROM test_lookups WHERE id = ?", (id,))
+    conn.commit(); conn.close()
+    return _lk_back(f"Merged '{a[1]}' into '{b[1]}'.")
+
+@app.post("/lookups/delete")
+def lookups_delete(request: Request, id: int = Form(...)):
+    if not _lk_guard(request):
+        return render_locked_page("Manage Tests")
+    conn = get_db_connection(); cursor = conn.cursor()
+    cursor.execute("SELECT kind, name FROM test_lookups WHERE id = ?", (id,))
+    row = cursor.fetchone()
+    if row:
+        cursor.execute(f"SELECT COUNT(*) FROM tests WHERE LOWER(TRIM({row[0]})) = LOWER(?)", (_lk_norm(row[1]),))
+        if cursor.fetchone()[0] == 0:
+            cursor.execute("DELETE FROM test_lookups WHERE id = ?", (id,))
+            conn.commit(); conn.close()
+            return _lk_back(f"Deleted: {row[1]}")
+    conn.close()
+    return _lk_back("Cannot delete: it is still used by tests.")
+
+def _ensure_management_audit(cur):
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS patient_test_management_audit (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            patient_id INTEGER NOT NULL,
+            action TEXT NOT NULL,
+            test_id INTEGER,
+            test_name TEXT,
+            reason TEXT NOT NULL DEFAULT '',
+            snapshot_json TEXT,
+            performed_by TEXT,
+            performed_at TEXT NOT NULL
+        )
+    """)
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_ptma_patient ON patient_test_management_audit(patient_id, performed_at)")
+
+def _management_allowed(request: Request) -> bool:
+    return user_can(request, "can_cancel_bills") or user_can(request, "reports")
+
+@app.get("/api/management/patients")
+def api_management_patients(request: Request, q: str = ""):
+    if not _management_allowed(request):
+        return JSONResponse({"ok": False, "error": "You do not have permission to manage bills and tests."}, status_code=403)
+    conn, cur = _billing_conn()
+    try:
+        _ensure_management_audit(cur)
+        q = (q or "").strip()
+        where = "(p.is_cancelled IS NULL OR p.is_cancelled = 0)"
+        params = []
+        if q:
+            like = f"%{q}%"
+            where += " AND (p.name LIKE ? OR p.phone LIKE ? OR p.manual_bill_no LIKE ? OR CAST(p.id AS TEXT) LIKE ? OR (? || printf('%04d', p.id)) LIKE ?)"
+            params.extend([like, like, like, like, f"{_BILLING_PREFIX}-", like])
+        cur.execute(f"""
+            SELECT p.id AS pid, p.title, p.name, p.phone, p.created_at, p.manual_bill_no,
+                   p.age_years, p.age_months, p.age_days, p.gender,
+                   COALESCE((SELECT SUM(COALESCE(pat.price_override,t.price,0))
+                             FROM patient_assigned_tests pat JOIN tests t ON t.id=pat.test_id
+                             WHERE pat.patient_id=p.id),0) AS gross,
+                   COALESCE(ba.discount,0) AS discount,
+                   COALESCE((SELECT SUM(CASE WHEN bp.kind='refund' THEN -bp.amount ELSE bp.amount END)
+                             FROM bill_payments bp WHERE bp.patient_id=p.id),0) AS paid,
+                   CASE WHEN substr(p.created_at,1,10) >= ? OR ba.patient_id IS NOT NULL
+                             OR EXISTS (SELECT 1 FROM bill_payments bp2 WHERE bp2.patient_id=p.id)
+                        THEN 1 ELSE 0 END AS live
+            FROM patients p LEFT JOIN bill_accounts ba ON ba.patient_id=p.id
+            WHERE {where} ORDER BY p.id DESC LIMIT 80
+        """, [_billing_go_live(cur)] + params)
+        patients = []
+        for r in cur.fetchall():
+            st = _bill_status(r["gross"], r["discount"], r["paid"], bool(r["live"]))
+            patients.append({
+                "pid": r["pid"], "ref": _bill_ref(r["pid"]),
+                "manual_bill_no": str(r["manual_bill_no"] or ""),
+                "name": f"{(r['title'] or '').strip()} {(r['name'] or '').strip()}".strip(),
+                "phone": str(r["phone"] or ""), "gender": str(r["gender"] or ""),
+                "age": format_age_components(r["age_years"], r["age_months"], r["age_days"]),
+                "created": _fmt_dt(r["created_at"]), **st
+            })
+        conn.commit()
+        return {"ok": True, "patients": patients}
+    finally:
+        conn.close()
+
+def _mgmt_lock_map(cur, pid):
+    """{assigned_row_id: reason} for tests that must NOT be removed: a saved or
+    typed result, saved parameter values, or a verified result."""
+    cols = {r[1] for r in cur.execute("PRAGMA table_info(patient_assigned_tests)").fetchall()}
+    sel = ["id", "test_id", "saved_at", "result"]
+    sel.append("COALESCE(verified,0) AS verified" if "verified" in cols else "0 AS verified")
+    sel.append("COALESCE(verified_at,'') AS verified_at" if "verified_at" in cols else "'' AS verified_at")
+    cur.execute(f"SELECT {', '.join(sel)} FROM patient_assigned_tests WHERE patient_id=?", (pid,))
+    rows = cur.fetchall()
+    with_params = set()
+    try:
+        cur.execute("SELECT DISTINCT test_id FROM patient_parameter_results "
+                    "WHERE patient_id=? AND TRIM(COALESCE(result_value,''))<>''", (pid,))
+        with_params = {int(r[0]) for r in cur.fetchall()}
+    except Exception:
+        pass
+    out = {}
+    for r in rows:
+        if bool(r["verified"]) or bool(r["verified_at"]):
+            out[int(r["id"])] = "Verified"
+        elif bool(r["saved_at"]) or bool(str(r["result"] or "").strip()):
+            out[int(r["id"])] = "Result saved"
+        elif r["test_id"] is not None and int(r["test_id"]) in with_params:
+            out[int(r["id"])] = "Result entered"
+    return out
+
+def _mgmt_bill(cur, pid):
+    """Bill for the management screen, with the lock state of every test."""
+    bill = _bill_load(cur, pid)
+    if not bill:
+        return None
+    locks = _mgmt_lock_map(cur, pid)
+    for test in bill.get("tests", []):
+        reason = locks.get(int(test["row_id"]))
+        test["locked"] = bool(reason)
+        test["lock_reason"] = reason or ""
+    return bill
+
+@app.get("/api/management/patient/{pid}")
+def api_management_patient(pid: int, request: Request):
+    if not _management_allowed(request):
+        return JSONResponse({"ok": False, "error": "You do not have permission to manage bills and tests."}, status_code=403)
+    conn, cur = _billing_conn()
+    try:
+        cur.execute("SELECT COALESCE(is_cancelled,0) FROM patients WHERE id=?", (pid,))
+        flag = cur.fetchone()
+        if not flag:
+            return _json_err("Patient not found.", 404)
+        if flag[0]:
+            return _json_err("This registration is already cancelled.")
+        return _mgmt_bill(cur, pid)
+    finally:
+        conn.close()
+
+@app.get("/api/management/tests")
+def api_management_tests(request: Request, patient_id: int, q: str = ""):
+    if not _management_allowed(request):
+        return JSONResponse({"ok": False, "error": "You do not have permission to manage bills and tests."}, status_code=403)
+    conn, cur = _billing_conn()
+    try:
+        cur.execute("SELECT 1 FROM patients WHERE id=? AND (is_cancelled IS NULL OR is_cancelled=0)", (patient_id,))
+        if not cur.fetchone():
+            return _json_err("Active patient not found.", 404)
+        sql = "SELECT id,test_name,COALESCE(price,0) AS price,COALESCE(department,'') AS dept FROM tests WHERE id NOT IN (SELECT test_id FROM patient_assigned_tests WHERE patient_id=? AND test_id IS NOT NULL)"
+        params = [patient_id]
+        if q.strip():
+            sql += " AND test_name LIKE ?"
+            params.append(f"%{q.strip()}%")
+        sql += " ORDER BY test_name LIMIT 60"
+        cur.execute(sql, params)
+        return {"ok": True, "tests": [{"id": r["id"], "name": r["test_name"], "price": _money(r["price"]), "dept": r["dept"]} for r in cur.fetchall()]}
+    finally:
+        conn.close()
+
+@app.post("/api/management/add-test")
+async def api_management_add_test(request: Request):
+    import json as _json
+    if not _management_allowed(request):
+        return JSONResponse({"ok": False, "error": "You do not have permission to manage bills and tests."}, status_code=403)
+    try:
+        data = await request.json()
+        pid, test_id = int(data.get("patient_id")), int(data.get("test_id"))
+        reason = " ".join(str(data.get("reason") or "").split())[:500]
+    except Exception:
+        return _json_err("Invalid request.")
+    conn, cur = _billing_conn()
+    try:
+        cur.execute("BEGIN IMMEDIATE")
+        cur.execute("SELECT COALESCE(is_cancelled,0) FROM patients WHERE id=?", (pid,))
+        patient = cur.fetchone()
+        if not patient:
+            conn.rollback(); return _json_err("Patient not found.", 404)
+        if patient[0]:
+            conn.rollback(); return _json_err("This registration is cancelled.")
+        cur.execute("SELECT id,test_name,COALESCE(price,0) AS price FROM tests WHERE id=?", (test_id,))
+        test = cur.fetchone()
+        if not test:
+            conn.rollback(); return _json_err("Test not found.", 404)
+        cur.execute("SELECT 1 FROM patient_assigned_tests WHERE patient_id=? AND test_id=? LIMIT 1", (pid, test_id))
+        if cur.fetchone():
+            conn.rollback(); return _json_err("This test is already assigned to this patient.")
+        now_iso = now_colombo().isoformat(timespec="seconds")
+        cur.execute("INSERT INTO patient_assigned_tests (patient_id,test_id,assigned_date) VALUES (?,?,?)", (pid, test_id, now_iso))
+        _ensure_management_audit(cur)
+        cur.execute("INSERT INTO patient_test_management_audit (patient_id,action,test_id,test_name,reason,snapshot_json,performed_by,performed_at) VALUES (?,?,?,?,?,?,?,?)",
+                    (pid, "ADD_TEST", test_id, test["test_name"], reason, _json.dumps({"price": _money(test["price"])}), _billing_user(request), now_iso))
+        conn.commit()
+        bill = _mgmt_bill(cur, pid); bill["can_cancel"] = _billing_can_cancel(request)
+        bill["changed"] = {"action": "add", "test": test["test_name"], "price": _money(test["price"])}
+        return bill
+    except Exception as e:
+        conn.rollback()
+        return _json_err(f"Could not add test: {e}", 500)
+    finally:
+        conn.close()
+
+@app.post("/api/management/add-tests")
+async def api_management_add_tests(request: Request):
+    """Add several tests in one confirmed save (all-or-nothing)."""
+    import json as _json
+    if not _management_allowed(request):
+        return JSONResponse({"ok": False, "error": "You do not have permission to manage bills and tests."}, status_code=403)
+    try:
+        data = await request.json()
+        pid = int(data.get("patient_id"))
+        test_ids = []
+        for x in (data.get("test_ids") or []):
+            if int(x) not in test_ids:
+                test_ids.append(int(x))
+        reason = " ".join(str(data.get("reason") or "").split())[:500]
+        if not test_ids or len(test_ids) > 60:
+            return _json_err("Select at least one test.")
+    except Exception:
+        return _json_err("Invalid request.")
+    conn, cur = _billing_conn()
+    try:
+        cur.execute("BEGIN IMMEDIATE")
+        cur.execute("SELECT COALESCE(is_cancelled,0) FROM patients WHERE id=?", (pid,))
+        patient = cur.fetchone()
+        if not patient:
+            conn.rollback(); return _json_err("Patient not found.", 404)
+        if patient[0]:
+            conn.rollback(); return _json_err("This registration is cancelled.")
+        _ensure_management_audit(cur)
+        now_iso = now_colombo().isoformat(timespec="seconds")
+        added, total = [], 0.0
+        for test_id in test_ids:
+            cur.execute("SELECT id,test_name,COALESCE(price,0) AS price FROM tests WHERE id=?", (test_id,))
+            test = cur.fetchone()
+            if not test:
+                conn.rollback(); return _json_err("A selected test no longer exists. Refresh and try again.", 404)
+            cur.execute("SELECT 1 FROM patient_assigned_tests WHERE patient_id=? AND test_id=? LIMIT 1", (pid, test_id))
+            if cur.fetchone():
+                conn.rollback(); return _json_err(f"{test['test_name']} is already on this bill. Refresh and try again.")
+            cur.execute("INSERT INTO patient_assigned_tests (patient_id,test_id,assigned_date) VALUES (?,?,?)", (pid, test_id, now_iso))
+            cur.execute("INSERT INTO patient_test_management_audit (patient_id,action,test_id,test_name,reason,snapshot_json,performed_by,performed_at) VALUES (?,?,?,?,?,?,?,?)",
+                        (pid, "ADD_TEST", test_id, test["test_name"], reason, _json.dumps({"price": _money(test["price"])}), _billing_user(request), now_iso))
+            added.append(test["test_name"]); total += _money(test["price"])
+        conn.commit()
+        bill = _mgmt_bill(cur, pid); bill["can_cancel"] = _billing_can_cancel(request)
+        bill["changed"] = {"action": "add", "tests": added, "price": _money(total)}
+        return bill
+    except Exception as e:
+        conn.rollback()
+        return _json_err(f"Could not add tests: {e}", 500)
+    finally:
+        conn.close()
+
+@app.post("/api/management/remove-test")
+async def api_management_remove_test(request: Request):
+    import json as _json
+    if not _management_allowed(request):
+        return JSONResponse({"ok": False, "error": "You do not have permission to manage bills and tests."}, status_code=403)
+    try:
+        data = await request.json()
+        pid, row_id = int(data.get("patient_id")), int(data.get("row_id"))
+        reason = " ".join(str(data.get("reason") or "").split())[:500]
+        if not reason:
+            return _json_err("A reason is required before removing a test.")
+    except Exception:
+        return _json_err("Invalid request.")
+    conn, cur = _billing_conn()
+    try:
+        cur.execute("BEGIN IMMEDIATE")
+        cur.execute("SELECT COALESCE(is_cancelled,0) FROM patients WHERE id=?", (pid,))
+        patient = cur.fetchone()
+        if not patient:
+            conn.rollback(); return _json_err("Patient not found.", 404)
+        if patient[0]:
+            conn.rollback(); return _json_err("This registration is cancelled.")
+        cur.execute("SELECT pat.*,t.test_name,COALESCE(pat.price_override,t.price,0) AS eff_price FROM patient_assigned_tests pat JOIN tests t ON t.id=pat.test_id WHERE pat.id=? AND pat.patient_id=?", (row_id, pid))
+        target = cur.fetchone()
+        if not target:
+            conn.rollback(); return _json_err("Assigned test not found.", 404)
+        snap = dict(target)
+        if row_id in _mgmt_lock_map(cur, pid):
+            conn.rollback(); return _json_err("This test has a saved result or verification. It cannot be removed.")
+        cur.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='outsource_orders'")
+        has_out = bool(cur.fetchone())
+        if has_out:
+            cur.execute("SELECT status FROM outsource_orders WHERE patient_id=? AND test_id=? LIMIT 1", (pid, snap.get("test_id")))
+            out_order = cur.fetchone()
+            if out_order and str(out_order[0] or '').strip().lower() in ("sent", "received"):
+                conn.rollback(); return _json_err("This test has already been sent to or received from an external laboratory. Resolve the Out Lab order before removing it.")
+        cur.execute("SELECT COUNT(*) FROM patient_assigned_tests WHERE patient_id=?", (pid,))
+        if int(cur.fetchone()[0] or 0) <= 1:
+            conn.rollback(); return _json_err("A registration must retain at least one test. Use Cancel Registration to cancel the full visit.")
+        now_iso = now_colombo().isoformat(timespec="seconds")
+        _ensure_management_audit(cur)
+        cur.execute("INSERT INTO patient_test_management_audit (patient_id,action,test_id,test_name,reason,snapshot_json,performed_by,performed_at) VALUES (?,?,?,?,?,?,?,?)",
+                    (pid, "REMOVE_TEST", snap.get("test_id"), snap.get("test_name"), reason, _json.dumps(snap, default=str, ensure_ascii=False), _billing_user(request), now_iso))
+        cur.execute("DELETE FROM patient_assigned_tests WHERE id=? AND patient_id=?", (row_id, pid))
+        if has_out:
+            # An un-sent out-lab draft for this test would otherwise be left behind.
+            cur.execute("DELETE FROM outsource_orders WHERE patient_id=? AND test_id=?", (pid, snap.get("test_id")))
+        conn.commit()
+        bill = _mgmt_bill(cur, pid); bill["can_cancel"] = _billing_can_cancel(request)
+        bill["changed"] = {"action": "remove", "test": snap.get("test_name"), "price": _money(snap.get("eff_price"))}
+        return bill
+    except Exception as e:
+        conn.rollback()
+        return _json_err(f"Could not remove test: {e}", 500)
+    finally:
+        conn.close()
+
+@app.post("/api/management/cancel/{pid}")
+async def api_management_cancel_registration(pid: int, request: Request):
+    import json as _json
+    if not _management_allowed(request):
+        return JSONResponse({"ok": False, "error": "You do not have permission to cancel registrations."}, status_code=403)
+    try:
+        data = await request.json()
+        reason = " ".join(str(data.get("reason") or "").split())[:500]
+        if not reason:
+            return _json_err("A cancellation reason is required.")
+    except Exception:
+        return _json_err("Invalid request.")
+    conn, cur = _billing_conn()
+    try:
+        cur.execute("BEGIN IMMEDIATE")
+        cur.execute("SELECT id,manual_bill_no,COALESCE(is_cancelled,0) AS is_cancelled FROM patients WHERE id=?", (pid,))
+        patient = cur.fetchone()
+        if not patient:
+            conn.rollback(); return _json_err("Patient not found.", 404)
+        if patient["is_cancelled"]:
+            conn.rollback(); return _json_err("This registration is already cancelled.")
+        _ensure_management_audit(cur)
+        _ensure_billing_tables(cur)
+        cur.execute("SELECT COALESCE(SUM(CASE WHEN kind='refund' THEN -amount ELSE amount END),0) FROM bill_payments WHERE patient_id=?", (pid,))
+        paid = _money(cur.fetchone()[0])
+        cur.execute("UPDATE patients SET is_cancelled=1 WHERE id=?", (pid,))
+        cur.execute("SELECT patient_id FROM bill_accounts WHERE patient_id=?", (pid,))
+        if cur.fetchone():
+            cur.execute("UPDATE bill_accounts SET cancel_reason=?,cancelled_by=?,cancelled_at=? WHERE patient_id=?",
+                        (reason,_billing_user(request),now_colombo().isoformat(timespec="seconds"),pid))
+        else:
+            cur.execute("INSERT INTO bill_accounts (patient_id,cancel_reason,cancelled_by,cancelled_at) VALUES (?,?,?,?)",
+                        (pid,reason,_billing_user(request),now_colombo().isoformat(timespec="seconds")))
+        cur.execute("INSERT INTO patient_test_management_audit (patient_id,action,reason,snapshot_json,performed_by,performed_at) VALUES (?,?,?,?,?,?)",
+                    (pid,"CANCEL_REGISTRATION",reason,_json.dumps({"patient_id":pid,"manual_bill_no":patient["manual_bill_no"],"net_paid_before_refund":paid},ensure_ascii=False),_billing_user(request),now_colombo().isoformat(timespec="seconds")))
+        if paid > 0.005:
+            cur.execute("SELECT method FROM bill_payments WHERE patient_id=? AND kind='payment' ORDER BY id DESC LIMIT 1", (pid,))
+            last_method = cur.fetchone()
+            cur.execute("INSERT INTO bill_payments (patient_id,kind,amount,method,remarks,cashier,paid_at) VALUES (?,'refund',?,?,?,?,?)",
+                        (pid,paid,(last_method[0] if last_method and last_method[0] else "Cash"),f"Refund on cancelled registration: {reason}",_billing_user(request),now_colombo().isoformat(timespec="seconds")))
+        conn.commit()
+        return {"ok":True,"message":"Registration cancelled successfully."}
+    except Exception as e:
+        conn.rollback()
+        return _json_err(f"Could not cancel registration: {e}",500)
+    finally:
+        conn.close()
+
+def _signature_src(fallback_url: str) -> str:
+    """signature.png as a data: URI (cached by file mtime), else fallback_url.
+    The empty margins around the ink are trimmed and a plain white background
+    is made transparent, so the signature size / position settings act on the
+    signature itself and not on a big empty canvas."""
+    try:
+        fpath = os.path.join(BASE_DIR, "signature.png")
+        if not os.path.isfile(fpath):
+            return fallback_url
+        mt = os.path.getmtime(fpath)
+        hit = _SIG_DATA_URI_CACHE.get("v")
+        if hit and hit[0] == mt:
+            return hit[1]
+        raw = None
+        try:
+            import io
+            from PIL import Image, ImageChops
+            im = Image.open(fpath).convert("RGBA")
+            r, g, b_, al = im.split()
+            mn = ImageChops.darker(ImageChops.darker(r, g), b_)
+            soft = mn.point(lambda v: 255 if v < 200 else (max(0, (235 - v) * 255 // 35) if v < 235 else 0))
+            al = ImageChops.multiply(al, soft)
+            im.putalpha(al)
+            box = al.point(lambda v: 255 if v > 24 else 0).getbbox()
+            if box:
+                pad = 4
+                box = (max(0, box[0] - pad), max(0, box[1] - pad),
+                       min(im.width, box[2] + pad), min(im.height, box[3] + pad))
+                im = im.crop(box)
+                buf = io.BytesIO()
+                im.save(buf, format="PNG")
+                raw = buf.getvalue()
+        except Exception:
+            raw = None
+        if raw is None:
+            with open(fpath, "rb") as fh:
+                raw = fh.read()
+        uri = "data:image/png;base64," + base64.b64encode(raw).decode("ascii")
+        _SIG_DATA_URI_CACHE["v"] = (mt, uri)
+        return uri
+    except Exception:
+        return fallback_url
+
+def _record_system_activity(request, request_id, status_code, duration_ms,
+                            error=None, traceback_text=None):
+    """Persist a privacy-conscious request audit row. Form bodies, passwords,
+    patient result values and query-string values are intentionally NOT stored."""
+    try:
+        session = _get_session(request.cookies.get("session_token"))
+        username = (session or {}).get("username") or "anonymous"
+        role = (session or {}).get("role") or ""
+        status_code = int(status_code or 0)
+        if error is not None:
+            event_type = "error"
+            error_type = type(error).__name__[:160]
+            error_message = str(error)[:4000]
+        elif status_code >= 500:
+            event_type = "error"
+            error_type = "HTTPError"
+            error_message = f"HTTP {status_code} returned by {request.method} {request.url.path}"
+        elif status_code >= 400:
+            event_type = "warning"
+            error_type = "HTTPStatus"
+            error_message = f"HTTP {status_code} returned by {request.method} {request.url.path}"
+        else:
+            event_type = "activity"
+            error_type = ""
+            error_message = ""
+
+        route = request.scope.get("route")
+        endpoint = getattr(route, "name", "") or ""
+        forwarded = request.headers.get("x-forwarded-for", "")
+        ip_address = (forwarded.split(",", 1)[0].strip() if forwarded
+                      else (request.client.host if request.client else ""))
+        user_agent = request.headers.get("user-agent", "")[:500]
+        conn = get_db_connection()
+        try:
+            cur = conn.cursor()
+            cur.execute("""INSERT INTO system_activity_logs
+                (request_id, occurred_at, username, role, method, path, endpoint,
+                 status_code, duration_ms, ip_address, user_agent, event_type,
+                 error_type, error_message, traceback_text)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (request_id, now_colombo().isoformat(timespec="seconds"),
+                 username[:120], role[:80], request.method[:12], request.url.path[:1000],
+                 endpoint[:180], status_code, round(float(duration_ms or 0), 2),
+                 ip_address[:100], user_agent, event_type, error_type,
+                 error_message, (traceback_text or "")[:30000]))
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception:
+        # Observability is deliberately best-effort and cannot break LIS work.
+        pass
+
+def _monitoring_page_shell(title, content):
+    return HTMLResponse(f"""<!DOCTYPE html><html lang="en"><head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>{html.escape(title)}</title><style>
+.mon-wrap{{max-width:1250px;margin:22px auto;padding:0 16px;font-family:Segoe UI,Arial,sans-serif;color:#172554}}
+.mon-card{{background:#fff;border:1px solid #e2e8f0;border-radius:13px;padding:18px;margin:14px 0;box-shadow:0 2px 8px rgba(15,23,42,.04)}}
+.mon-head{{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}}
+.mon-title{{font-size:22px;font-weight:800;margin:0;color:#123b68}}.mon-muted{{color:#64748b;font-size:13px}}
+.mon-grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:10px}}
+.mon-stat{{padding:14px;border:1px solid #e2e8f0;border-radius:10px;background:#f8fafc}}
+.mon-stat b{{display:block;font-size:24px;margin-top:4px;color:#0f3d68}}
+.mon-btn{{display:inline-block;background:#0d47a1;color:#fff;text-decoration:none;border:0;border-radius:8px;padding:9px 13px;font-weight:700;cursor:pointer}}
+.mon-btn.alt{{background:#475569}}.mon-filter{{display:flex;gap:8px;flex-wrap:wrap;align-items:center}}
+.mon-filter input,.mon-filter select{{padding:9px 10px;border:1px solid #cbd5e1;border-radius:8px}}
+.mon-table-wrap{{overflow-x:auto}}table.mon-table{{width:100%;border-collapse:collapse;font-size:13px;min-width:850px}}
+table.mon-table th,table.mon-table td{{padding:10px 9px;border-bottom:1px solid #e2e8f0;text-align:left;vertical-align:top}}
+table.mon-table th{{background:#f1f5f9;color:#334155;white-space:nowrap}}
+.mon-pill{{display:inline-block;border-radius:20px;padding:3px 8px;font-size:11px;font-weight:800}}
+.mon-error{{background:#fee2e2;color:#991b1b}}.mon-warning{{background:#fef3c7;color:#92400e}}.mon-activity{{background:#dcfce7;color:#166534}}
+.mon-pre{{white-space:pre-wrap;overflow-wrap:anywhere;background:#0f172a;color:#e2e8f0;padding:14px;border-radius:9px;font:12px/1.5 Consolas,monospace;max-height:520px;overflow:auto}}
+.mon-kv{{display:grid;grid-template-columns:180px 1fr;gap:8px;padding:8px 0;border-bottom:1px solid #e2e8f0;font-size:13px}}
+@media(max-width:600px){{.mon-kv{{grid-template-columns:1fr;gap:2px}}}}
+</style></head><body><div class="mon-wrap">{content}</div></body></html>""")
+
+@app.get("/maintenance/monitoring", response_class=HTMLResponse)
+def maintenance_monitoring_page(request: Request, q: str = Query(""), kind: str = Query("all"),
+                               page: int = Query(1, ge=1)):
+    if not _maintenance_admin_ok(request):
+        return render_locked_page("System Monitoring")
+    q = (q or "").strip()[:160]
+    kind = kind if kind in ("all", "error", "warning", "activity") else "all"
+    page_size = 50
+    offset = (page - 1) * page_size
+    conn = get_db_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT COUNT(*) AS n FROM system_activity_logs")
+        total = int(cur.fetchone()["n"] or 0)
+        cur.execute("SELECT COUNT(*) AS n FROM system_activity_logs WHERE event_type = 'error'")
+        errors = int(cur.fetchone()["n"] or 0)
+        cur.execute("SELECT COUNT(*) AS n FROM system_activity_logs WHERE event_type = 'warning'")
+        warnings = int(cur.fetchone()["n"] or 0)
+        where = []
+        args = []
+        if kind != "all":
+            where.append("event_type = ?")
+            args.append(kind)
+        if q:
+            like = f"%{q}%"
+            where.append("(username LIKE ? OR path LIKE ? OR error_message LIKE ? OR request_id LIKE ? OR ip_address LIKE ?)")
+            args.extend([like, like, like, like, like])
+        clause = (" WHERE " + " AND ".join(where)) if where else ""
+        cur.execute("SELECT COUNT(*) AS n FROM system_activity_logs" + clause, tuple(args))
+        filtered = int(cur.fetchone()["n"] or 0)
+        cur.execute("""SELECT id, occurred_at, username, method, path, status_code,
+                       duration_ms, event_type, error_type, error_message, request_id
+                       FROM system_activity_logs""" + clause +
+                    " ORDER BY id DESC LIMIT ? OFFSET ?", tuple(args + [page_size, offset]))
+        logs = cur.fetchall()
+    finally:
+        conn.close()
+
+    rows = "".join(
+        f"""<tr><td>{html.escape(str(x["occurred_at"] or ""))}</td>
+        <td>{html.escape(str(x["username"] or "anonymous"))}</td>
+        <td><b>{html.escape(str(x["method"] or ""))}</b><br>{html.escape(str(x["path"] or ""))}</td>
+        <td><span class="mon-pill mon-{html.escape(str(x["event_type"] or "activity"))}">{html.escape(str(x["status_code"] or ""))} · {html.escape(str(x["event_type"] or ""))}</span></td>
+        <td>{html.escape(str(x["duration_ms"] or 0))} ms</td>
+        <td>{html.escape(str(x["error_type"] or ""))}<br><span class="mon-muted">{html.escape(str(x["error_message"] or "")[:180])}</span></td>
+        <td><a href="/maintenance/monitoring/{int(x['id'])}">Details</a></td></tr>"""
+        for x in logs
+    ) or '<tr><td colspan="7" style="padding:22px;text-align:center;color:#64748b">No matching activity found.</td></tr>'
+    prev_link = f"/maintenance/monitoring?q={quote(q)}&kind={kind}&page={page-1}" if page > 1 else "#"
+    next_link = f"/maintenance/monitoring?q={quote(q)}&kind={kind}&page={page+1}" if offset + page_size < filtered else "#"
+    content = f"""<div class="mon-head"><div><h1 class="mon-title">System Monitoring & Audit Trail</h1>
+    <div class="mon-muted">Primary administrator only · Request history, user activity and server errors</div></div>
+    <a class="mon-btn alt" href="/maintenance">← Maintenance</a></div>
+    <div class="mon-grid mon-card"><div class="mon-stat">All recorded requests<b>{total}</b></div>
+    <div class="mon-stat">Server errors (500+)<b style="color:#b91c1c">{errors}</b></div>
+    <div class="mon-stat">Warnings (400–499)<b style="color:#b45309">{warnings}</b></div>
+    <div class="mon-stat">Current results<b>{filtered}</b></div></div>
+    <div class="mon-card"><form class="mon-filter" method="get" action="/maintenance/monitoring">
+    <input name="q" value="{html.escape(q, quote=True)}" placeholder="Search user, route, error, request ID or IP">
+    <select name="kind"><option value="all" {"selected" if kind=="all" else ""}>All activity</option>
+    <option value="error" {"selected" if kind=="error" else ""}>Errors only</option>
+    <option value="warning" {"selected" if kind=="warning" else ""}>Warnings only</option>
+    <option value="activity" {"selected" if kind=="activity" else ""}>Normal activity</option></select>
+    <button class="mon-btn" type="submit">Filter</button><a class="mon-btn alt" href="/maintenance/monitoring">Reset</a></form></div>
+    <div class="mon-card"><div class="mon-table-wrap"><table class="mon-table"><thead><tr>
+    <th>Time (Sri Lanka)</th><th>User</th><th>Action / Route</th><th>Status</th><th>Duration</th><th>Error summary</th><th>View</th>
+    </tr></thead><tbody>{rows}</tbody></table></div>
+    <div class="mon-head" style="margin-top:14px"><span class="mon-muted">Page {page} · Showing {len(logs)} of {filtered}</span>
+    <div><a class="mon-btn alt" href="{prev_link}">Previous</a> <a class="mon-btn" href="{next_link}">Next</a></div></div></div>
+    <div class="mon-muted">Privacy: request bodies, passwords, patient results and query-string values are not recorded. Error details may contain server-side identifiers; keep this page restricted to the primary admin.</div>"""
+    return _monitoring_page_shell("System Monitoring", content)
+
+@app.get("/maintenance/monitoring/{log_id}", response_class=HTMLResponse)
+def maintenance_monitoring_detail(request: Request, log_id: int):
+    if not _maintenance_admin_ok(request):
+        return render_locked_page("System Monitoring")
+    conn = get_db_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT * FROM system_activity_logs WHERE id = ? LIMIT 1", (log_id,))
+        item = cur.fetchone()
+    finally:
+        conn.close()
+    if not item:
+        return _monitoring_page_shell("Log not found", '<div class="mon-card">Log entry not found. <a href="/maintenance/monitoring">Back</a></div>')
+    fields = ("request_id", "occurred_at", "username", "role", "method", "path", "endpoint",
+              "status_code", "duration_ms", "ip_address", "user_agent", "event_type",
+              "error_type", "error_message")
+    kv = "".join(f'<div class="mon-kv"><b>{html.escape(k.replace("_", " ").title())}</b><span>{html.escape(str(item[k] or "—"))}</span></div>' for k in fields)
+    trace = html.escape(str(item["traceback_text"] or "No traceback captured for this response."))
+    content = f"""<div class="mon-head"><div><h1 class="mon-title">Activity / Error Details #{log_id}</h1>
+    <div class="mon-muted">Full request metadata and diagnostic traceback when available</div></div>
+    <a class="mon-btn alt" href="/maintenance/monitoring">← Back to logs</a></div>
+    <div class="mon-card">{kv}</div><div class="mon-card"><h3>Exception traceback</h3><pre class="mon-pre">{trace}</pre></div>"""
+    return _monitoring_page_shell("Monitoring Detail", content)
+
+def _maintenance_admin_ok(request: Request) -> bool:
+    try:
+        return is_super_admin(_shell_user_from_request(request) or {})
+    except Exception:
+        return False
+
+@app.get("/bill-test-management", response_class=HTMLResponse)
+def bill_test_management_page(request: Request, q: str = "", msg: str = ""):
+    current_user = get_current_user(request)
+    if not user_has_access(current_user, "manage_tests"):
+        return render_locked_page("Bill & Test Management")
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    can_bill = user_has_access(current_user, "cashier_billing")
+    return _render_bill_test_management_page(conn, cursor, q, msg, can_bill=can_bill)
+
+
+
+# Expose the added outsourced-lab permission in System 2 user permission management.
+PERMISSIONS["outsource"] = "Out Lab (Outsourced Tests)"
+
+
+@app.get("/manage-pricelist", response_class=HTMLResponse)
+def manage_pricelist_page(request: Request):
+    current_user = get_current_user(request)
+    if not user_has_access(current_user, "manage_tests"):
+        return render_locked_page("Test Price History & Bulk Update")
+    return _render_pricelist_page(request)
+
