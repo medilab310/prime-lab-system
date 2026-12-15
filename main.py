@@ -1860,7 +1860,7 @@ def wrap_page_in_shell(page_html: str, user: dict, path: str, query: str):
         # title bar. Routes used different title formats and capitalization,
         # which caused the laboratory brand to appear beside the page heading.
         page_title = re.sub(r"^Lab System\s*[-|:]\s*", "", page_title, flags=re.I)
-        _lab_brand = r"PRIME\s+LABORATORY"
+        _lab_brand = r"PRIME\s+MEDICAL\s+LABORATORY"
         page_title = re.sub(rf"^\s*{_lab_brand}\s*[-|:–—]\s*", "", page_title, flags=re.I)
         page_title = re.sub(rf"\s*[-|:–—]\s*{_lab_brand}\s*$", "", page_title, flags=re.I)
         page_title = re.sub(rf"\s*[|•]\s*{_lab_brand}\s*$", "", page_title, flags=re.I)
@@ -2053,7 +2053,7 @@ def root():
 @app.get("/login", response_class=HTMLResponse)
 def login_page(error: str = ""):
     error_html = (
-        f'<div class="err"><i class="fa-solid fa-circle-exclamation"></i> {html.escape(error)}</div>'
+        f'<div class="err"><svg class="sv" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 8v5M12 16v.01"/></svg> {html.escape(error)}</div>'
         if error else ""
     )
     page = """<!DOCTYPE html>
@@ -2062,7 +2062,6 @@ def login_page(error: str = ""):
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>PRIME MEDICAL LABORATORY - Login</title>
-<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
 <script>
   (function () { try { var t = localStorage.getItem('lab_theme'); if (t && t !== 'light') document.documentElement.setAttribute('data-theme', t); } catch (e) {} })();
 </script>
@@ -2071,41 +2070,59 @@ def login_page(error: str = ""):
   [data-theme="dark"] { --a1:#0d1840; --a2:#111c44; --accent:#38bdf8; --accent-dark:#0ea5e9; --soft:#1b2a5e; --ov1:rgba(8,14,40,.90); --ov2:rgba(5,9,28,.94); --bgc:#050a1c; }
   [data-theme="emerald"] { --a1:#064e3b; --a2:#065f46; --accent:#065f46; --accent-dark:#044e3a; --soft:#d3f3e2; --ov1:rgba(4,60,45,.86); --ov2:rgba(3,38,30,.92); --bgc:#032a20; }
   * { box-sizing: border-box; }
+  .sv { width:1em; height:1em; flex:none; vertical-align:-.125em; }
+  @keyframes spin { to { transform:rotate(360deg); } }
   body { margin:0; min-height:100vh; display:flex; justify-content:center; align-items:center; padding:20px;
          font-family:'Segoe UI',system-ui,Roboto,sans-serif;
-         background-image: linear-gradient(135deg, var(--ov1), var(--ov2)), url('/bg-lab.png');
+         background-image: linear-gradient(135deg, var(--a1) 0%, var(--bgc) 70%);
+         background-color:var(--bgc);
          background-size:cover; background-position:center; background-repeat:no-repeat; background-attachment:fixed; background-color:var(--bgc); }
-  .login-card { width:100%; max-width:420px; background:#fff; border-radius:18px; overflow:hidden; box-shadow:0 20px 50px rgba(0,0,0,.35); }
-  .card-top { background:linear-gradient(90deg,var(--a1),var(--a2)); padding:22px 24px 18px; text-align:center; color:#fff; }
-  .login-logo { display:block; width:180px; height:180px; object-fit:contain; margin:0 auto 10px; background:#fff; border-radius:50%; padding:10px; }
-  .card-top h2 { margin:0; font-size:19px; font-weight:800; letter-spacing:.5px; }
+  /* Lab photo fades in AFTER the page is already usable (never blocks login). */
+  body::before { content:''; position:fixed; inset:0; z-index:-1; opacity:0; transition:opacity .6s ease;
+                 background:linear-gradient(135deg, var(--ov1), var(--ov2)), url('/bg-lab.png') center/cover no-repeat; }
+  body.bg-on::before { opacity:1; }
+  .login-card { position:relative; width:100%; max-width:410px; background:#fff; border-radius:18px; overflow:hidden; box-shadow:0 20px 50px rgba(0,0,0,.35); }
+  @keyframes cardIn { from { opacity:0; transform:translateY(14px) scale(.985); } to { opacity:1; transform:none; } }
+  @media (prefers-reduced-motion:reduce) { .login-card { animation:none; } }
+  .card-top { background:linear-gradient(90deg,var(--a1),var(--a2)); padding:18px 20px 14px; text-align:center; color:#fff; }
+  /* Logo sits in a rounded white panel that sizes itself to the logo's own
+     shape (wide, tall or square) - nothing is cropped by a circle any more. */
+  .logo-panel { display:flex; align-items:center; justify-content:center; width:100%; margin:0 auto 12px; padding:14px 18px; background:#fff; border-radius:16px; box-shadow:0 6px 18px rgba(0,0,0,.18), inset 0 0 0 1px rgba(15,59,143,.08); }
+  .login-logo { display:block; width:auto; height:auto; max-width:100%; max-height:165px; object-fit:contain; }
+  .card-top h2 { margin:0; font-size:17px; font-weight:800; letter-spacing:.5px; }
   .card-top p { margin:4px 0 0; font-size:12.5px; opacity:.9; }
-  .card-body { padding:26px 28px 28px; }
+  .card-body { padding:20px 24px 22px; }
   .card-body h3 { margin:0 0 4px; color:#12296b; font-size:18px; }
   [data-theme="emerald"] .card-body h3 { color:#064e3b; }
   .sub { margin:0 0 18px; color:#64748b; font-size:13px; }
-  .err { background:#fee2e2; color:#b91c1c; border:1px solid #fecaca; border-radius:10px; padding:10px 12px; font-size:13px; font-weight:600; margin-bottom:14px; }
-  .field { margin-bottom:14px; }
+  .err { display:flex; align-items:center; gap:8px; background:#fee2e2; color:#b91c1c; border:1px solid #fecaca; border-radius:10px; padding:10px 12px; font-size:13px; font-weight:600; margin-bottom:14px; }
+  .field { margin-bottom:11px; }
   .field label { display:block; font-size:12px; font-weight:700; color:#475569; margin-bottom:6px; }
   .input-wrap { position:relative; display:flex; align-items:center; }
-  .input-wrap > i.ic { position:absolute; left:14px; color:#94a3b8; font-size:14px; }
-  .input-wrap input { width:100%; height:46px; padding:0 44px 0 40px; border:1px solid #cbd5e1; border-radius:12px; font-size:14.5px; outline:none; background:#f8fafc; color:#0f172a; font-family:inherit; }
+  .input-wrap > .ic { position:absolute; left:14px; color:#94a3b8; font-size:15px; pointer-events:none; }
+  .input-wrap input { width:100%; height:42px; padding:0 44px 0 40px; border:1px solid #cbd5e1; border-radius:12px; font-size:14.5px; outline:none; background:#f8fafc; color:#0f172a; font-family:inherit; }
   .input-wrap input:focus { border-color:var(--accent); background:#fff; box-shadow:0 0 0 3px rgba(13,71,161,.14); }
   .eye { position:absolute; right:6px; width:36px; height:36px; border:0; background:transparent; color:#94a3b8; cursor:pointer; border-radius:8px; font-size:15px; }
   .eye:hover { color:var(--accent); background:var(--soft); }
-  .btn-login { width:100%; height:48px; margin-top:6px; border:0; border-radius:12px; cursor:pointer; font-size:15px; font-weight:800; color:#fff; font-family:inherit;
+  .btn-login { width:100%; height:44px; margin-top:4px; border:0; border-radius:12px; cursor:pointer; font-size:15px; font-weight:800; color:#fff; font-family:inherit;
                background:linear-gradient(90deg,var(--a1),var(--a2)); box-shadow:0 6px 16px rgba(13,71,161,.3); display:flex; align-items:center; justify-content:center; gap:8px; }
   [data-theme="dark"] .btn-login { color:#07122e; background:linear-gradient(90deg,#38bdf8,#0ea5e9); }
   .btn-login:hover { filter:brightness(1.08); }
   .btn-login:disabled { opacity:.75; cursor:wait; }
-  .foot { text-align:center; margin-top:16px; font-size:11.5px; color:#94a3b8; }
-  @media (max-width:420px) { .card-body { padding:22px 18px 22px; } .login-logo { width:140px; height:140px; } }
+  .caps { display:none; align-items:center; gap:6px; margin-top:6px; font-size:12px; font-weight:700; color:#b45309; }
+  .foot { text-align:center; margin-top:18px; }
+  .tagline { display:inline-flex; align-items:center; gap:8px; padding:9px 18px; border-radius:99px; font-size:13.5px; font-weight:800; letter-spacing:.4px; color:#fff;
+             background:linear-gradient(90deg,var(--a1),var(--a2)); box-shadow:0 5px 14px rgba(13,71,161,.3), inset 0 1px 0 rgba(255,255,255,.35); }
+  .tagline .sv { color:#fecaca; animation:beat 1.6s ease-in-out infinite; }
+  @keyframes beat { 0%,100% { transform:scale(1); } 50% { transform:scale(1.25); } }
+  @media (prefers-reduced-motion:reduce) { .tagline .sv { animation:none; } }
+  @media (max-width:420px) { .card-body { padding:22px 18px 22px; } .logo-panel { padding:10px 12px; } .login-logo { max-height:120px; } }
 </style>
 </head>
 <body>
   <div class="login-card">
     <div class="card-top">
-      <img src="/logo.png" alt="Prime Medical Laboratory Logo" class="login-logo">
+      <div class="logo-panel"><img src="/logo.png" alt="Prime Medical Laboratory Logo" class="login-logo" width="400" height="150" fetchpriority="high" decoding="async" onerror="this.parentNode.style.display='none'"></div>
       <h2>PRIME MEDICAL LABORATORY</h2>
       <p>Patient &amp; Laboratory Report Management System</p>
     </div>
@@ -2116,34 +2133,46 @@ def login_page(error: str = ""):
       <form method="POST" action="/login" id="loginForm">
         <div class="field">
           <label for="u">Username</label>
-          <div class="input-wrap"><i class="fa-solid fa-user ic"></i>
-            <input type="text" id="u" name="username" required placeholder="Enter username" autocomplete="username" autofocus></div>
+          <div class="input-wrap"><svg class="sv ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.4 3.6-8 8-8s8 3.6 8 8"/></svg>
+            <input type="text" id="u" name="username" required placeholder="Enter username" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" inputmode="text" autofocus></div>
         </div>
         <div class="field">
           <label for="p">Password</label>
-          <div class="input-wrap"><i class="fa-solid fa-lock ic"></i>
-            <input type="password" id="p" name="password" required placeholder="Enter password" autocomplete="current-password">
-            <button type="button" class="eye" id="eye" aria-label="Show or hide password"><i class="fa-regular fa-eye"></i></button></div>
+          <div class="input-wrap"><svg class="sv ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+            <input type="password" id="p" name="password" required placeholder="Enter password" autocomplete="current-password" autocapitalize="none" autocorrect="off" spellcheck="false">
+            <button type="button" class="eye" id="eye" aria-label="Show or hide password"><svg class="sv" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg></button></div>
+          <div class="caps" id="caps"><svg class="sv" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l10 18H2L12 3z"/><path d="M12 10v5M12 18v.01"/></svg> Caps Lock is on</div>
         </div>
-        <button type="submit" class="btn-login" id="loginBtn"><i class="fa-solid fa-right-to-bracket"></i> Login</button>
+        <button type="submit" class="btn-login" id="loginBtn"><svg class="sv" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><path d="M10 17l5-5-5-5M15 12H3"/></svg> Login</button>
       </form>
-      <div class="foot">Better Care Through Accurate Results</div>
+      <div class="foot"><span class="tagline"><svg class="sv" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.8 5.6a5.5 5.5 0 0 0-7.8 0L12 6.7l-1-1.1a5.5 5.5 0 0 0-7.8 7.8L12 22l8.8-8.6a5.5 5.5 0 0 0 0-7.8z"/></svg> Better Care Through Accurate Results</span></div>
     </div>
   </div>
 <script>
+  (function () { var im = new Image(); im.onload = function () { document.body.classList.add('bg-on'); }; im.src = '/bg-lab.png'; })();
+  var EYEON = '<svg class="sv" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>', EYEOFF = '<svg class="sv" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3l18 18"/><path d="M10.6 6.1A9.9 9.9 0 0 1 12 5c6 0 10 7 10 7a17 17 0 0 1-3.2 4M6.5 6.5A17 17 0 0 0 2 12s4 7 10 7a9.6 9.6 0 0 0 4-.9"/></svg>';
   var eye = document.getElementById('eye'), pw = document.getElementById('p');
   eye.addEventListener('click', function () {
     var show = pw.type === 'password'; pw.type = show ? 'text' : 'password';
-    eye.innerHTML = '<i class="fa-regular ' + (show ? 'fa-eye-slash' : 'fa-eye') + '"></i>';
+    eye.innerHTML = show ? EYEOFF : EYEON;
   });
+  function capsCheck(e) {
+    try { document.getElementById('caps').style.display = (e.getModifierState && e.getModifierState('CapsLock')) ? 'flex' : 'none'; } catch (x) {}
+  }
+  pw.addEventListener('keydown', capsCheck); pw.addEventListener('keyup', capsCheck);
+  pw.addEventListener('blur', function () { document.getElementById('caps').style.display = 'none'; });
   document.getElementById('loginForm').addEventListener('submit', function () {
     var b = document.getElementById('loginBtn'); b.disabled = true;
-    b.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Signing in...';
+    b.innerHTML = '<svg class="sv" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="animation:spin .8s linear infinite"><path d="M21 12a9 9 0 1 1-6.2-8.6"/></svg> Signing in...';
   });
 </script>
 </body>
 </html>"""
-    return page.replace("__ERROR__", error_html)
+    # Never let the browser / CDN show a stale copy of the login page.
+    return HTMLResponse(
+        page.replace("__ERROR__", error_html),
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0", "Pragma": "no-cache"},
+    )
 
 @app.post("/login")
 async def login_post(request: Request):
@@ -2437,7 +2466,7 @@ def normalize_wa_phone(raw) -> str:
 
 # Reference number prefix (PRI-0001). Another lab can change it with the
 # REF_PREFIX environment variable, without touching the code.
-REF_PREFIX = "PRI"
+REF_PREFIX = re.sub(r"[^A-Za-z0-9]", "", os.environ.get("REF_PREFIX", "PRI")).upper() or "PRI"
 
 
 _PHONE_SQL = "REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(COALESCE({c},''),' ',''),'-',''),'+',''),'(',''),')','')"
@@ -2686,7 +2715,31 @@ def _prefetch_tp_info(cursor, param_ids):
         return None
 
 
-def select_best_ref_range(cursor, param_id: int, patient_gender: str, age_days: int):
+def select_best_ref_range(cursor, param_id: int, patient_gender: str, age_days: int, prefetched=None):
+    if prefetched is not None:
+        # Same filter as the SQL below, applied in Python on rows loaded once.
+        try:
+            gender = normalize_patient_gender(patient_gender); age_i = max(0, int(age_days or 0))
+            gl = gender.lower(); rows = []
+            for r in prefetched.get(param_id, []):
+                af = 0 if r["age_from_days"] is None else r["age_from_days"]
+                at = 73000 if r["age_to_days"] is None else r["age_to_days"]
+                if af <= age_i and at >= age_i:
+                    g_both = str(r["gender"] if r["gender"] is not None else "Both").strip().lower()
+                    g_own = str(r["gender"] if r["gender"] is not None else "").strip().lower()
+                    if g_both == "both" or g_own == gl:
+                        rows.append(r)
+            if not rows:
+                return None
+            def key(r):
+                rg = normalize_patient_gender(r["gender"]); exact = 0 if gender and rg == gender else 1
+                width = max(0, int(r["age_to_days"]) - int(r["age_from_days"]))
+                center = (int(r["age_from_days"]) + int(r["age_to_days"])) / 2
+                return (exact, width, abs(center - age_i), r["id"])
+            best = sorted(rows, key=key)[0]
+            return bounds_to_ref_text(best["low"], best["high"])
+        except Exception:
+            pass  # anything unexpected -> use the original per-parameter query below
     try:
         gender=normalize_patient_gender(patient_gender); age_days=max(0,int(age_days or 0))
         cursor.execute("""SELECT id, gender, age_from_days, age_to_days, low, high FROM param_ref_ranges
@@ -9783,12 +9836,13 @@ def manage_tests(request: Request, dept: str = ""):
     except sqlite3.OperationalError:
         pass
 
+    _lk_ensure_table(cursor)
     # Fetch unique departments for filter tabs
     cursor.execute("SELECT DISTINCT department FROM tests WHERE department IS NOT NULL AND department != ''")
     depts = [row[0] for row in cursor.fetchall()]
 
     if dept:
-        cursor.execute("SELECT id, test_name, price, department, specimen, test_code FROM tests WHERE department = ?", (dept,))
+        cursor.execute("SELECT id, test_name, price, department, specimen, test_code FROM tests WHERE LOWER(department) = LOWER(?)", (dept,))
     else:
         cursor.execute("SELECT id, test_name, price, department, specimen, test_code FROM tests")
     
@@ -9841,43 +9895,53 @@ def manage_tests(request: Request, dept: str = ""):
         <title>Manage Test Categories</title>
         <style>
             body {{ font-family: 'Inter','Segoe UI',system-ui,sans-serif; background: #f4f7fb; padding: 24px; }}
-            .container {{ max-width: 1100px; margin: auto; background: #fff; padding: 24px 26px; border-radius: 14px; border: 1px solid #d8e0ec; box-shadow: 0 6px 22px rgba(13,71,161,.08); }}
-            h2 {{ color: #0d47a1; margin: 0 0 14px; font-size: 20px; font-weight: 700; }}
-            .back-link {{ display: inline-block; margin-bottom: 15px; color: #0d47a1; text-decoration: none; font-weight: 600; font-size: 13px; }}
+            .container {{ max-width: none; margin: 0; background: #fff; padding: 20px 22px; border-radius: 12px; border: 1px solid #e3eaf6; box-shadow: 0 2px 10px rgba(13,71,161,.06); }}
+            h2 {{ color: #0d47a1; margin: 0 0 12px; font-size: 18px; font-weight: 700; }}
+            .back-link {{ display: inline-block; margin-bottom: 12px; color: #0d47a1; text-decoration: none; font-weight: 600; font-size: 13px; }}
 
-            /* Test category cards (theme matched, compact) */
-            .tc {{ background:#fff; border:1px solid #d8e0ec; border-radius:12px; padding:12px 16px; margin-bottom:10px; display:flex; justify-content:space-between; align-items:center; gap:14px; flex-wrap:wrap; transition: box-shadow .15s, border-color .15s; }}
-            .tc:hover {{ border-color:#9db8e8; box-shadow:0 4px 14px rgba(13,71,161,.10); }}
-            .tc-main {{ min-width:0; flex:1 1 360px; }}
-            .tc-title {{ margin:0 0 5px; font-size:14.5px; font-weight:600; color:#0d47a1; display:flex; align-items:center; gap:8px; }}
-            .tc-code {{ background:#e8f0fe; color:#0d47a1; border:1px solid #c7d9f8; padding:2px 8px; border-radius:6px; font-size:11px; font-weight:700; letter-spacing:.3px; }}
-            .tc-meta {{ display:flex; flex-wrap:wrap; gap:4px 16px; font-size:12px; color:#5a6b82; font-weight:500; }}
-            .tc-meta i {{ color:#0d47a1; opacity:.65; margin-right:5px; font-size:11px; }}
-            .tc-actions {{ display:flex; gap:6px; flex-wrap:wrap; }}
-            .tc-btn {{ display:inline-flex; align-items:center; gap:6px; padding:7px 12px; border-radius:8px; font-size:12px; font-weight:600; text-decoration:none; border:1px solid transparent; cursor:pointer; font-family:inherit; line-height:1.2; }}
-            .tc-edit {{ background:#fff7e6; color:#b45309; border-color:#fcd9a0; }}
-            .tc-edit:hover {{ background:#ffedcc; }}
-            .tc-params {{ background:#0d47a1; color:#fff; }}
-            .tc-params:hover {{ background:#08306b; }}
-            .tc-del {{ background:#fff; color:#b91c1c; border-color:#f3b4b4; }}
-            .tc-del:hover {{ background:#fee2e2; }}
-            .dept-chip {{ padding:5px 13px; background:#eef2f8; color:#334155; border-radius:20px; text-decoration:none; font-size:12px; font-weight:600; border:1px solid #d8e0ec; }}
-            .dept-chip:hover {{ background:#e1e9f6; }}
-            .dept-chip.active {{ background:#0d47a1; color:#fff; border-color:#0d47a1; }}
-            .top-actions {{ display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; flex-wrap: wrap; gap: 10px; }}
-            .template-btn {{ background: #27ae60; color: white; padding: 10px 16px; border-radius: 6px; text-decoration: none; font-weight: bold; font-size: 13px; }}
-            .add-test-box {{ background: #f1f6fd; border: 1px solid #d8e6fa; padding: 18px; border-radius: 12px; margin-bottom: 25px; display: flex; flex-direction: column; gap: 10px; }}
-            .search-bar {{ margin-bottom: 20px; }}
-            .search-bar input {{ width: 100%; padding: 10px 14px; border: 1px solid #d8e0ec; border-radius: 10px; font-size: 13.5px; box-sizing: border-box; background:#f8fafc; }}
+            /* Test category rows */
+            .tc {{ background: #fff; border: 1px solid #e3eaf6; border-radius: 10px; padding: 10px 14px; margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; transition: background .12s, border-color .12s; }}
+            .tc:hover {{ border-color: #9db8e8; background: #f8fbff; }}
+            .tc-main {{ min-width: 0; flex: 1 1 360px; }}
+            .tc-title {{ margin: 0 0 4px; font-size: 14px; font-weight: 700; color: #0d47a1; display: flex; align-items: center; gap: 8px; }}
+            .tc-code {{ background: #e8f0fe; color: #0d47a1; border: 1px solid #c7d9f8; padding: 1px 8px; border-radius: 5px; font-size: 11px; font-weight: 700; letter-spacing: .3px; }}
+            .tc-meta {{ display: flex; flex-wrap: wrap; gap: 3px 16px; font-size: 12px; color: #5a6b82; font-weight: 500; }}
+            .tc-meta i {{ color: #0d47a1; opacity: .65; margin-right: 5px; font-size: 11px; }}
+            .tc-actions {{ display: flex; gap: 6px; flex-wrap: wrap; }}
+            .tc-btn {{ display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px; border-radius: 6px; font-size: 12px; font-weight: 700; text-decoration: none; border: 1px solid transparent; cursor: pointer; font-family: inherit; }}
+            .tc-edit {{ background: #fff7e6; color: #b45309; border-color: #fcd9a0; }}
+            .tc-edit:hover {{ background: #ffedcc; }}
+            .tc-params {{ background: #0d47a1; color: #fff; }}
+            .tc-params:hover {{ background: #08306b; }}
+            .tc-del {{ background: #fff; color: #b91c1c; border-color: #f3b4b4; }}
+            .tc-del:hover {{ background: #fee2e2; }}
+            .dept-chip {{ padding: 5px 12px; background: #eef2f8; color: #334155; border-radius: 6px; text-decoration: none; font-size: 12px; font-weight: 600; border: 1px solid #d8e0ec; }}
+            .dept-chip:hover {{ background: #e1e9f6; }}
+            .dept-chip.active {{ background: #0d47a1; color: #fff; border-color: #0d47a1; }}
+            .top-actions {{ display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; flex-wrap: wrap; gap: 10px; }}
+            .template-btn {{ background: #27ae60; color: #fff; padding: 8px 14px; border-radius: 6px; text-decoration: none; font-weight: 700; font-size: 13px; }}
+            .dept-filters {{ display: flex; gap: 6px; margin-bottom: 14px; flex-wrap: wrap; }}
+            .search-bar {{ margin-bottom: 14px; }}
+            .search-bar input {{ width: 100%; height: 38px; padding: 0 12px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 13.5px; box-sizing: border-box; background: #fff; }}
+
+            /* Create form */
+            .add-test-box {{ background: #f5f8fd; border: 1px solid #e3eaf6; padding: 16px; border-radius: 10px; margin-bottom: 18px; display: flex; flex-direction: column; gap: 10px; }}
+            .add-test-box h3 {{ font-size: 15px !important; margin: 0 0 2px !important; }}
             .row-inputs {{ display: flex; gap: 10px; flex-wrap: wrap; }}
-            .row-inputs input, .row-inputs select {{ flex: 1; min-width: 150px; padding: 10px; border: 1px solid #ccc; border-radius: 6px; }}
-            textarea {{ width: 100%; padding: 10px; border: 1px solid #ccc; border-radius: 6px; box-sizing: border-box; resize: vertical; min-height: 80px; font-family: Arial, sans-serif; }}
-            .dept-filters {{ display: flex; gap: 8px; margin-bottom: 20px; flex-wrap: wrap; }}
-            
-            /* Editor Toolbar Styles */
-            .editor-toolbar {{ display: flex; gap: 5px; background: #dfe6e9; padding: 6px; border-radius: 6px 6px 0 0; border: 1px solid #ccc; border-bottom: none; flex-wrap: wrap; }}
-            .editor-toolbar button {{ background: #fff; border: 1px solid #b2bec3; padding: 4px 10px; border-radius: 4px; cursor: pointer; font-weight: bold; font-size: 12px; color: #2d3436; }}
-            .editor-toolbar button:hover {{ background: #0f4c81; color: white; border-color: #0f4c81; }}
+            .container .row-inputs input, .container .row-inputs select {{ flex: 1; min-width: 130px; height: 36px; padding: 0 10px; border: 1px solid #cbd5e1; border-radius: 6px; background: #fff; font-size: 13.5px; font-family: inherit; }}
+            .container .add-test-box input:focus, .container .add-test-box select:focus, .container .add-test-box textarea:focus, .search-bar input:focus {{ border-color: #0d47a1; outline: none; box-shadow: 0 0 0 2px rgba(13,71,161,.15); }}
+            .container textarea {{ width: 100%; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 0 0 6px 6px; box-sizing: border-box; resize: vertical; min-height: 72px; font-family: inherit; font-size: 13.5px; background: #fff; }}
+            .add-test-box > button[type=submit] {{ height: 38px; padding: 0 20px !important; align-self: flex-start; border-radius: 6px !important; font-size: 13px !important; }}
+            .notes-head {{ display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }}
+            .notes-head label {{ margin: 0 !important; font-size: 12.5px !important; }}
+            .tx-link {{ display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 6px; font-size: 12px; font-weight: 700; color: #0d47a1; background: #eaf2ff; border: 1px solid #bfdbfe; text-decoration: none; white-space: nowrap; }}
+            .tx-link:hover {{ background: #dbeafe; }}
+
+            /* Notes toolbar */
+            .editor-toolbar {{ display: flex; gap: 5px; background: #eef3fb; padding: 6px; border-radius: 6px 6px 0 0; border: 1px solid #cbd5e1; border-bottom: none; flex-wrap: wrap; }}
+            .editor-toolbar button {{ background: #fff; border: 1px solid #b9c6da; height: 28px; padding: 0 10px; border-radius: 5px; cursor: pointer; font-weight: 700; font-size: 12px; color: #1e293b; }}
+            .editor-toolbar button:hover {{ background: #0d47a1; color: #fff; border-color: #0d47a1; }}
+            @media (max-width: 640px) {{ body {{ padding: 8px; }} .container {{ padding: 14px; }} }}
         </style>
         <script>
             function searchTests() {{
@@ -9930,7 +9994,7 @@ def manage_tests(request: Request, dept: str = ""):
                 <a href="/dashboard" class="back-link" style="margin-bottom:0;">← Back to Dashboard</a>
             </div>
             
-            <h2 style="margin-top:15px;">Test Categories List</h2>
+            <h2 style="margin-top:15px;">Test Categories List <a href="/manage-lookups" class="tx-link" style="float:right; font-size:12px;"><i class="fa-solid fa-list-check"></i> Manage Departments &amp; Specimens</a></h2>
 
             <div class="dept-filters">
                 {dept_tabs}
@@ -9947,9 +10011,9 @@ def manage_tests(request: Request, dept: str = ""):
                     <input type="text" name="test_name" placeholder="Test Category Name (Required)" required style="flex: 2;">
                     <input type="number" step="0.01" name="price" placeholder="Price (Rs)" style="flex: 1;">
                 </div>
-                <div class="row-inputs">
-                    <input type="text" name="department" placeholder="Department (e.g. Biochemistry)">
-                    <input type="text" name="specimen" placeholder="Specimen (e.g. Blood, Urine)">
+                <div class="row-inputs" style="align-items:flex-start;">
+                    {_lk_select_html(cursor, "department", "", "department")}
+                    {_lk_select_html(cursor, "specimen", "", "specimen")}
                 </div>
                 <label style="display:flex;align-items:center;gap:8px;margin:8px 0 12px;font-size:13px;font-weight:700;color:#0f4c81;">
                     <input type="checkbox" name="show_fia_graph" value="1" style="width:18px;height:18px;">
@@ -9958,7 +10022,7 @@ def manage_tests(request: Request, dept: str = ""):
 
                 <!-- Notes / Description Section with Formatting Toolbar -->
                 <div>
-                    <label style="font-weight:bold; font-size:13px; color:#0f4c81; display:block; margin-bottom:5px;">Test Notes / Description (Will print at the bottom of the report):</label>
+                    <div class="notes-head"><label style="font-weight:bold; font-size:13px; color:#0f4c81;">Test Notes / Description (Will print at the bottom of the report):</label><a href="https://text-html.com/" target="_blank" rel="noopener noreferrer" class="tx-link" title="Open the text-to-HTML converter in a new tab"><i class="fa-solid fa-up-right-from-square"></i> Text to HTML converter</a></div>
                     <div class="editor-toolbar">
                         <button type="button" onclick="insertTag('<b>', '</b>')"><b>B</b></button>
                         <button type="button" onclick="insertTag('<i>', '</i>')"><i>I</i></button>
@@ -10143,7 +10207,7 @@ def seed_standard_tests_and_parameters():
                 cursor.execute("""
                     INSERT INTO tests (test_name, price, department, specimen, test_code)
                     VALUES (?, ?, ?, ?, ?)
-                """, (item["name"], item["price"], item["dept"], item["specimen"], item["code"]))
+                """, (item["name"], item["price"], _lk_canon(cursor, "department", item["dept"]), _lk_canon(cursor, "specimen", item["specimen"]), item["code"]))
                 test_id = cursor.lastrowid
 
             for idx, (p_name, unit, ref, inp_type, def_res, calculated, calc_key) in enumerate(item["params"], 1):
@@ -10200,9 +10264,26 @@ def _numeric_result(results, *names):
 
 def calculate_parameter_result(calculation_key, results, patient_age_years=None, patient_gender=None):
     """Central calculation engine. Returns (value, note); never invents a value."""
-    tc = _numeric_result(results, "Total Cholesterol")
-    tg = _numeric_result(results, "Triglycerides")
-    hdl = _numeric_result(results, "HDL Cholesterol", "HDL")
+    tc = _numeric_result(results, "Total Cholesterol", "Cholesterol Total", "Cholesterol", "Serum Cholesterol", "T. Cholesterol", "TC")
+    tg = _numeric_result(results, "Triglycerides", "Triglyceride", "Serum Triglycerides", "Serum Triglyceride", "TG", "TGL", "Triacylglycerol")
+    hdl = _numeric_result(results, "HDL Cholesterol", "HDL", "HDL-C", "HDL Cholesterol (Direct)", "Cholesterol HDL")
+    if tc is None or tg is None or hdl is None:
+        # Fallback: tolerant fuzzy match on the lab's own parameter names.
+        for _k, _v in results.items():
+            _raw = str(_k).lower()
+            _n = re.sub(r"[^a-z0-9]+", "", _raw)
+            if "ratio" in _raw or "/" in _raw or "ldl" in _n or "calc" in _n:
+                continue
+            try:
+                _num = float(str(_v).replace(",", "").strip())
+            except (TypeError, ValueError):
+                continue
+            if tg is None and ("triglycerid" in _n or _n in ("tg", "tgl")):
+                tg = _num
+            elif hdl is None and "hdl" in _n:
+                hdl = _num
+            elif tc is None and "cholesterol" in _n and "hdl" not in _n:
+                tc = _num
 
     if calculation_key == "vldl":
         if tg is None or tg < 0:
@@ -10225,6 +10306,11 @@ def calculate_parameter_result(calculation_key, results, patient_age_years=None,
         if tc is None or hdl is None or tc < 0 or hdl <= 0:
             return None, "Waiting for valid Total Cholesterol and HDL"
         return round(tc / hdl, 2), "Total Cholesterol / HDL"
+
+    if calculation_key == "tg_hdl_ratio":
+        if tg is None or hdl is None or tg < 0 or hdl <= 0:
+            return None, "Waiting for valid Triglycerides and HDL"
+        return round(tg / hdl, 2), "Triglycerides / HDL"
 
     if calculation_key == "ckd_epi_2021":
         scr = _numeric_result(results, "Serum Creatinine", "Creatinine")
@@ -10735,6 +10821,7 @@ def delete_test(test_id: int):
             ("DELETE FROM report_results WHERE report_id IN (SELECT id FROM reports WHERE test_id = ?)", (test_id,)),
             ("DELETE FROM reports WHERE test_id = ?", (test_id,)),
             ("DELETE FROM results WHERE test_id = ?", (test_id,)),
+            ("DELETE FROM outsource_orders WHERE test_id = ?", (test_id,)),
             ("DELETE FROM patient_assigned_tests WHERE test_id = ?", (test_id,)),
             ("DELETE FROM test_parameters WHERE test_id = ?", (test_id,)),
             ("DELETE FROM tests WHERE id = ?", (test_id,))
@@ -10904,6 +10991,7 @@ def add_main_test(
     price: float = Form(0.0), 
     department: str = Form(""), 
     specimen: str = Form(""), 
+    department_new: str = Form(""), specimen_new: str = Form(""),
     notes: str = Form(""),
     show_fia_graph: Optional[str] = Form(None),
     align_inv: str = Form("left"),
@@ -10949,7 +11037,7 @@ def add_main_test(
         cursor.execute("""
             INSERT INTO tests (test_code, test_name, price, department, specimen, notes, col_alignments, show_fia_graph) 
             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        """, (test_code.upper(), test_name.upper(), price, department, specimen, notes, alignments, 1 if show_fia_graph else 0))
+        """, (test_code.upper(), test_name.upper(), price, _lk_resolve(cursor, "department", department, department_new), _lk_resolve(cursor, "specimen", specimen, specimen_new), notes, alignments, 1 if show_fia_graph else 0))
         conn.commit()
     except sqlite3.IntegrityError:
         pass
@@ -11005,16 +11093,23 @@ def edit_test_category_page(test_id: int):
     <head>
         <title>Edit Test Category</title>
         <style>
-            body {{ font-family: Arial, sans-serif; background: #f4f7fb; padding: 40px; }}
-            .container {{ max-width: 700px; margin: auto; background: white; padding: 30px; border-radius: 12px; box-shadow: 0 4px 15px rgba(0,0,0,0.1); }}
-            h2 {{ color: #0f4c81; margin-top: 0; }}
-            .back-link {{ display: inline-block; margin-bottom: 15px; color: #0f4c81; text-decoration: none; font-weight: bold; }}
-            .form-group {{ margin-bottom: 15px; }}
-            label {{ display: block; margin-bottom: 5px; color: #555; font-weight: bold; }}
-            input, textarea, select {{ width: 100%; padding: 10px; border: 1px solid #ccc; border-radius: 6px; box-sizing: border-box; }}
-            textarea {{ min-height: 100px; resize: vertical; }}
-            .row {{ display: flex; gap: 10px; margin-bottom: 15px; }}
-            .row > div {{ flex: 1; }}
+            body {{ font-family: 'Inter','Segoe UI',system-ui,sans-serif; background: #f4f7fb; padding: 24px; }}
+            .container {{ max-width: 860px; margin: 0 auto; background: #fff; padding: 22px; border-radius: 12px; border: 1px solid #e3eaf6; box-shadow: 0 2px 10px rgba(13,71,161,.06); }}
+            h2 {{ color: #0d47a1; margin: 0 0 14px; font-size: 18px; font-weight: 700; }}
+            .back-link {{ display: inline-block; margin-bottom: 12px; color: #0d47a1; text-decoration: none; font-weight: 600; font-size: 13px; }}
+            .form-group {{ margin-bottom: 12px; }}
+            .container label {{ display: block; margin-bottom: 4px; color: #475569; font-weight: 700; font-size: 12px; }}
+            .container input, .container textarea, .container select {{ width: 100%; height: 36px; padding: 0 10px; border: 1px solid #cbd5e1; border-radius: 6px; box-sizing: border-box; font-size: 13.5px; font-family: inherit; background: #fff; }}
+            .container input[type=checkbox] {{ width: auto; height: auto; }}
+            .container textarea {{ height: auto; padding: 8px 10px; min-height: 90px; resize: vertical; }}
+            .container input:focus, .container textarea:focus, .container select:focus {{ border-color: #0d47a1; outline: none; box-shadow: 0 0 0 2px rgba(13,71,161,.15); }}
+            .row {{ display: flex; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }}
+            .row > div {{ flex: 1; min-width: 140px; }}
+            .container button[type=submit] {{ height: 38px; padding: 0 20px !important; border-radius: 6px !important; font-size: 13px !important; }}
+            .notes-head {{ display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }}
+            .notes-head label {{ margin: 0 !important; }}
+            .tx-link {{ display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 6px; font-size: 12px; font-weight: 700; color: #0d47a1; background: #eaf2ff; border: 1px solid #bfdbfe; text-decoration: none; white-space: nowrap; }}
+            .tx-link:hover {{ background: #dbeafe; }}
         </style>
     </head>
     <body>
@@ -11040,15 +11135,15 @@ def edit_test_category_page(test_id: int):
                     </div>
                     <div>
                         <label>Department:</label>
-                        <input type="text" name="department" value="{department_value}">
+                        {_lk_select_html(cursor, "department", department_value, "department")}
                     </div>
                     <div>
                         <label>Specimen:</label>
-                        <input type="text" name="specimen" value="{specimen_value}">
+                        {_lk_select_html(cursor, "specimen", specimen_value, "specimen")}
                     </div>
                 </div>
                 <div class="form-group">
-                    <label>Notes / Details (Appears below print results):</label>
+                    <div class="notes-head"><label>Notes / Details (Appears below print results):</label><a href="https://text-html.com/" target="_blank" rel="noopener noreferrer" class="tx-link" title="Open the text-to-HTML converter in a new tab"><i class="fa-solid fa-up-right-from-square"></i> Text to HTML converter</a></div>
                     <textarea name="notes">{notes_value}</textarea>
                 </div>
                 <div class="form-group" style="padding:10px 12px;border:1px solid #dbeafe;background:#f8fbff;border-radius:7px;">
@@ -11105,6 +11200,7 @@ def update_test_category(
     test_code: str = Form(""),
     test_name: str = Form(...), price: float = Form(0.0), 
     department: str = Form(""), specimen: str = Form(""), notes: str = Form(""),
+    department_new: str = Form(""), specimen_new: str = Form(""),
     show_fia_graph: Optional[str] = Form(None),
     align_inv: str = Form("left"), align_res: str = Form("center"),
     align_flag: str = Form("center"), align_unit: str = Form("left"), align_ref: str = Form("left"),
@@ -11136,7 +11232,7 @@ def update_test_category(
             UPDATE tests 
             SET test_code = ?, test_name = ?, price = ?, department = ?, specimen = ?, notes = ?, col_alignments = ?, show_fia_graph = ?
             WHERE id = ?
-        """, (test_code.upper(), test_name.upper(), price, department, specimen, notes, alignments, 1 if show_fia_graph else 0, test_id))
+        """, (test_code.upper(), test_name.upper(), price, _lk_resolve(cursor, "department", department, department_new), _lk_resolve(cursor, "specimen", specimen, specimen_new), notes, alignments, 1 if show_fia_graph else 0, test_id))
         conn.commit()
     except sqlite3.IntegrityError:
         # test_name is UNIQUE - another category already has this exact
@@ -16017,7 +16113,7 @@ def public_report_bundle(bundle_token: str, request: Request):
     page = f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Your Reports - Kolonna Laboratory</title>
+<title>Your Reports - Prime Medical Laboratory</title>
 <style>
 body{{font-family:Arial,sans-serif;background:#e9eef7;color:#1b2559;margin:0;padding:14px 8px 30px;}}
 .wrap{{max-width:794px;margin:0 auto;}}
@@ -16214,11 +16310,11 @@ def whatsapp_share_report(patient_id: int, test_id: int, request: Request):
     greet = _wa_greeting(patient.get("title"), patient.get("name"))
     message = (
         f"{greet}\n\n"
-        f"Your test report from Kolonna Laboratory is now ready.\n"
+        f"Your test report from Prime Medical Laboratory is now ready.\n"
         f"You can view and download your report using this secure link:\n"
         f"🔗 {report_url}\n\n"
-        f"Thank you for choosing Kolonna Laboratory.\n"
-        f"Best regards,\nKolonna Laboratory"
+        f"Thank you for choosing Prime Medical Laboratory.\n"
+        f"Best regards,\nPrime Medical Laboratory"
     )
     phone = normalize_wa_phone(patient.get("phone") or patient.get("telephone") or patient.get("mobile"))
     wa_url = "https://api.whatsapp.com/send?" + (f"phone={phone}&" if phone else "") + f"text={quote(message)}"
@@ -16298,11 +16394,11 @@ def whatsapp_share_multi(patient_id: int, request: Request, tests: str = ""):
     plural = len(chosen) > 1
     message = (
         f"{greet}\n\n"
-        f"Your test {'reports' if plural else 'report'} from Kolonna Laboratory {'are' if plural else 'is'} now ready.\n"
+        f"Your test {'reports' if plural else 'report'} from Prime Medical Laboratory {'are' if plural else 'is'} now ready.\n"
         f"You can view and download {'all your reports' if plural else 'your report'} using this single secure link:\n"
         f"\U0001F517 {all_url}\n\n"
-        f"Thank you for choosing Kolonna Laboratory.\n"
-        f"Best regards,\nKolonna Laboratory"
+        f"Thank you for choosing Prime Medical Laboratory.\n"
+        f"Best regards,\nPrime Medical Laboratory"
     )
     phone = normalize_wa_phone(patient.get("phone") or patient.get("telephone") or patient.get("mobile"))
     wa_url = "https://api.whatsapp.com/send?" + (f"phone={phone}&" if phone else "") + f"text={quote(message)}"
@@ -16371,7 +16467,7 @@ def share_reports_page(request: Request, q: str = ""):
         share_url = f"{base_url}/shared-report/{token}"
         wa_message = (
             f"Hello {p_name},\n"
-            f"Your test report from Kolonna Laboratory is now ready.\n"
+            f"Your test report from Prime Medical Laboratory is now ready.\n"
             f"You can view and download your report in PDF or Image format using this secure link:\n"
             f"🔗 {share_url}\n\n"
             f"Thank you!"
@@ -19719,7 +19815,7 @@ def whatsapp_marketing_page(request: Request, q: str = ""):
                     <button type="button" class="tpl-btn" onclick="applyTemplate('offer')"><i class="fa-solid fa-tag"></i> Special Offer / Checkup</button>
                 </div>
 
-                <textarea id="mkt-msg" placeholder="Type your message here... Use {{name}} to insert the patient's name.">Dear {{name}},\n\n\n\nThank you for choosing Kolonna Laboratory.\n— Kolonna Laboratory</textarea>
+                <textarea id="mkt-msg" placeholder="Type your message here... Use {{name}} to insert the patient's name.">Dear {{name}},\n\n\n\nThank you for choosing Prime Medical Laboratory.\n— Prime Medical Laboratory</textarea>
                 <div style="margin:10px 0; display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
                     <input type="hidden" id="mkt-image-url" value="">
                     <label style="background:#f1f5f9; border:1px dashed #94a3b8; padding:8px 14px; border-radius:8px; cursor:pointer; font-size:13px; font-weight:600; color:#475569;">
@@ -19787,12 +19883,12 @@ def whatsapp_marketing_page(request: Request, q: str = ""):
         </div>
         <script>
         var TEMPLATES = {{
-            newyear: "Happy Sinhala & Tamil New Year! {{name}}\\n\\nFrom all of us at Kolonna Laboratory. Wishing you and your family a prosperous year ahead. For all your health checkups, visit us or call.\\n\\nThank you!",
-            vesak: "Vesak Greetings! {{name}}\\n\\nMay the blessings of Vesak bring you peace, good health and happiness.\\n— Kolonna Laboratory",
-            christmas: "Merry Christmas! {{name}}\\n\\nWishing you joy, peace and good health this festive season.\\n— Kolonna Laboratory",
-            deepavali: "Happy Deepavali! {{name}}\\n\\nWishing you and your family a festival of lights filled with joy and good health.\\n— Kolonna Laboratory",
-            eid: "Eid Mubarak! {{name}}\\n\\nWishing you and your family a blessed Eid filled with joy and good health.\\n— Kolonna Laboratory",
-            offer: "Special Health Checkup Offer! {{name}}\\n\\nKolonna Laboratory is offering a special discount on full body checkup packages this month. Visit us or call to book your appointment.\\n\\nThank you!"
+            newyear: "Happy Sinhala & Tamil New Year! {{name}}\\n\\nFrom all of us at Prime Medical Laboratory. Wishing you and your family a prosperous year ahead. For all your health checkups, visit us or call.\\n\\nThank you!",
+            vesak: "Vesak Greetings! {{name}}\\n\\nMay the blessings of Vesak bring you peace, good health and happiness.\\n— Prime Medical Laboratory",
+            christmas: "Merry Christmas! {{name}}\\n\\nWishing you joy, peace and good health this festive season.\\n— Prime Medical Laboratory",
+            deepavali: "Happy Deepavali! {{name}}\\n\\nWishing you and your family a festival of lights filled with joy and good health.\\n— Prime Medical Laboratory",
+            eid: "Eid Mubarak! {{name}}\\n\\nWishing you and your family a blessed Eid filled with joy and good health.\\n— Prime Medical Laboratory",
+            offer: "Special Health Checkup Offer! {{name}}\\n\\nPrime Medical Laboratory is offering a special discount on full body checkup packages this month. Visit us or call to book your appointment.\\n\\nThank you!"
         }};
         function applyTemplate(k){{ document.getElementById('mkt-msg').value = TEMPLATES[k] || ''; }}
         function updateCount(){{ document.getElementById('mkt-count').textContent = document.querySelectorAll('.mkt-pick:checked').length; }}
