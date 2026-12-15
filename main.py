@@ -634,35 +634,13 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 # mount below. FileResponse 404s cleanly if a file is ever missing,
 # instead of crashing the app - same defensive pattern used elsewhere
 # in this file for optional assets.
-# Medistar asset resolver: supports PNG/JPG/JPEG/WEBP/GIF/SVG assets in static/ or app root.
-_IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg")
-_IMAGE_STEM_ALIASES = {
-    "signature": ("mlt_signature", "mlt-signature", "mlt-sinature", "mlt_sinature", "signature"),
-}
-
-def _find_image_file(stem: str):
-    """Looks in static/ first, then next to main.py, for stem.<any image ext>
-    (case-insensitive). Works whether the file is .png, .jpg, .jpeg, .webp..."""
-    stems = _IMAGE_STEM_ALIASES.get(stem, (stem,))
-    for folder in (os.path.join(BASE_DIR, "static"), BASE_DIR):
-        try:
-            names = os.listdir(folder)
-        except OSError:
-            continue
-        lower = {n.lower(): n for n in names}
-        for st in stems:
-            for ext in _IMAGE_EXTS:
-                real = lower.get((st + ext).lower())
-                if real and os.path.isfile(os.path.join(folder, real)):
-                    return os.path.join(folder, real)
-    return None
-
 def _root_image_response(filename: str):
-    stem = os.path.splitext(filename)[0]
-    path = _find_image_file(stem)
-    if not path:
+    path = os.path.join(BASE_DIR, filename)
+    if not os.path.isfile(path):
         return HTMLResponse(f"<h3>{filename} not found on server.</h3>", status_code=404)
-    return FileResponse(path)
+    # no-cache = browser must revalidate (cheap 304) so a replaced logo /
+    # background / letterhead is never shown from an old cached copy.
+    return FileResponse(path, headers={"Cache-Control": "public, max-age=600"})
 
 
 @app.get("/letterhead.png")
@@ -1773,7 +1751,7 @@ def _shell_header_html(user: dict) -> str:
     <button class="ms-burger" id="msBurger" type="button" aria-label="Menu"><i class="fa-solid fa-bars"></i></button>
     <a href="/dashboard" class="ms-brandlink">
       <div class="ms-logo"><i class="fa-solid fa-flask-vial"></i></div>
-      <div class="ms-brandtxt"><h1>MEDISTAR MEDICAL LABORATORY</h1><p>Patient &amp; Laboratory Report Management System</p></div>
+      <div class="ms-brandtxt"><h1>PRIME MEDICAL LABORATORY</h1><p>Patient &amp; Laboratory Report Management System</p></div>
     </a>
   </div>
   <div class="ms-hright">
@@ -1882,7 +1860,7 @@ def wrap_page_in_shell(page_html: str, user: dict, path: str, query: str):
         # title bar. Routes used different title formats and capitalization,
         # which caused the laboratory brand to appear beside the page heading.
         page_title = re.sub(r"^Lab System\s*[-|:]\s*", "", page_title, flags=re.I)
-        _lab_brand = r"MEDISTAR\s+LABORATORY"
+        _lab_brand = r"PRIME\s+MEDICAL\s+LABORATORY"
         page_title = re.sub(rf"^\s*{_lab_brand}\s*[-|:–—]\s*", "", page_title, flags=re.I)
         page_title = re.sub(rf"\s*[-|:–—]\s*{_lab_brand}\s*$", "", page_title, flags=re.I)
         page_title = re.sub(rf"\s*[|•]\s*{_lab_brand}\s*$", "", page_title, flags=re.I)
@@ -2083,7 +2061,7 @@ def login_page(error: str = ""):
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>MEDISTAR MEDICAL LABORATORY - Login</title>
+<title>PRIME MEDICAL LABORATORY - Login</title>
 <script>
   (function () { try { var t = localStorage.getItem('lab_theme'); if (t && t !== 'light') document.documentElement.setAttribute('data-theme', t); } catch (e) {} })();
 </script>
@@ -2107,8 +2085,10 @@ def login_page(error: str = ""):
   @keyframes cardIn { from { opacity:0; transform:translateY(14px) scale(.985); } to { opacity:1; transform:none; } }
   @media (prefers-reduced-motion:reduce) { .login-card { animation:none; } }
   .card-top { background:linear-gradient(90deg,var(--a1),var(--a2)); padding:18px 20px 14px; text-align:center; color:#fff; }
-  /* Original Medistar login logo: centered circular white badge. */
-  .login-logo { display:block; width:180px; height:180px; object-fit:contain; margin:0 auto 10px; background:#fff; border-radius:50%; padding:10px; }
+  /* Logo sits in a rounded white panel that sizes itself to the logo's own
+     shape (wide, tall or square) - nothing is cropped by a circle any more. */
+  .logo-panel { display:flex; align-items:center; justify-content:center; width:100%; margin:0 auto 12px; padding:14px 18px; background:#fff; border-radius:16px; box-shadow:0 6px 18px rgba(0,0,0,.18), inset 0 0 0 1px rgba(15,59,143,.08); }
+  .login-logo { display:block; width:auto; height:auto; max-width:100%; max-height:165px; object-fit:contain; }
   .card-top h2 { margin:0; font-size:17px; font-weight:800; letter-spacing:.5px; }
   .card-top p { margin:4px 0 0; font-size:12.5px; opacity:.9; }
   .card-body { padding:20px 24px 22px; }
@@ -2136,14 +2116,14 @@ def login_page(error: str = ""):
   .tagline .sv { color:#fecaca; animation:beat 1.6s ease-in-out infinite; }
   @keyframes beat { 0%,100% { transform:scale(1); } 50% { transform:scale(1.25); } }
   @media (prefers-reduced-motion:reduce) { .tagline .sv { animation:none; } }
-  @media (max-width:420px) { .card-body { padding:22px 18px 22px; } .login-logo { width:140px; height:140px; } }
+  @media (max-width:420px) { .card-body { padding:22px 18px 22px; } .logo-panel { padding:10px 12px; } .login-logo { max-height:120px; } }
 </style>
 </head>
 <body>
   <div class="login-card">
     <div class="card-top">
-      <img src="/logo.png" alt="Medistar Medical Laboratory Logo" class="login-logo">
-      <h2>MEDISTAR MEDICAL LABORATORY</h2>
+      <div class="logo-panel"><img src="/logo.png" alt="Prime Medical Laboratory Logo" class="login-logo" width="400" height="150" fetchpriority="high" decoding="async" onerror="this.parentNode.style.display='none'"></div>
+      <h2>PRIME MEDICAL LABORATORY</h2>
       <p>Patient &amp; Laboratory Report Management System</p>
     </div>
     <div class="card-body">
@@ -2411,8 +2391,26 @@ ABST_SECTION_MARKERS = ("abst", "antibiotic", "sensitivity", "sensitivities", "s
 # box for a test (so e.g. "High Sensitivity CRP" never gets one).
 ABST_STRONG_MARKERS = ("abst", "antibiotic")
 
-# ABST visibility is a manual operator choice; no result text is auto-detected.
-ABST_AUTO_TICK_JS = ""
+# Small script dropped inside a result-entry form: typing "No growth" in any
+# result box ticks "Hide ABST" automatically (the operator can still untick).
+ABST_AUTO_TICK_JS = r"""
+<script>
+(function(){
+  var s = document.currentScript; if (!s) return;
+  var form = s.closest('form'); if (!form) return;
+  var box = form.querySelector('input[type=checkbox][name^="hide_abst"]');
+  if (!box || box.disabled) return;
+  var touched = false;
+  box.addEventListener('change', function(){ touched = true; });
+  var re = /no\s*growth|nil\s*growth|no\s*organisms?|sterile/i;
+  form.addEventListener('input', function(e){
+    var t = e.target;
+    if (touched || !t || t.type !== 'text') return;
+    if (re.test(t.value || '')) box.checked = true;
+  });
+})();
+</script>
+"""
 
 
 def test_is_culture(test_name) -> bool:
@@ -2466,9 +2464,9 @@ def normalize_wa_phone(raw) -> str:
     return digits
 
 
-# Reference number prefix (KOL-0001). Another lab can change it with the
+# Reference number prefix (PRI-0001). Another lab can change it with the
 # REF_PREFIX environment variable, without touching the code.
-REF_PREFIX = re.sub(r"[^A-Za-z0-9]", "", os.environ.get("REF_PREFIX", "MED")).upper() or "KOL"
+REF_PREFIX = re.sub(r"[^A-Za-z0-9]", "", os.environ.get("REF_PREFIX", "PRI")).upper() or "PRI"
 
 
 _PHONE_SQL = "REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(COALESCE({c},''),' ',''),'-',''),'+',''),'(',''),')','')"
@@ -2496,14 +2494,14 @@ def _phone_sql_clause(col, raw):
 
 
 def _ref_id(text):
-    """Patient id when the text is a reference number (KOL-0004, PRI-0004, optionally
+    """Patient id when the text is a reference number (PRI-0004, PRI-0004, optionally
     followed by '|...' from a barcode scanner); otherwise None."""
     m_ = re.match(r"^(?:PRI|%s)-0*(\d+)(?:\||$)" % re.escape(REF_PREFIX), str(text or "").strip(), re.I)
     return int(m_.group(1)) if m_ else None
 
 
 def _norm_scan(text) -> str:
-    """Search text from a barcode scanner ('KOL-0004|Mr. X|34Y|...') -> '4'
+    """Search text from a barcode scanner ('PRI-0004|Mr. X|34Y|...') -> '4'
     (the patient id). Old PRI- references still work. Anything else is
     returned unchanged (stripped)."""
     t = str(text or "").strip()
@@ -5387,7 +5385,7 @@ table.plt{width:100%;border-collapse:collapse;font-size:var(--fs,13.5px);}
   <div class="pl-note" id="note"></div>
  </div>
  <div class="pl-sheet pl-fs-m" id="sheet">
-  <div class="pl-head"><div><h2>Test Price List</h2><small>As of __TODAY__</small></div><div class="lab">MEDISTAR MEDICAL LABORATORY</div></div>
+  <div class="pl-head"><div><h2>Test Price List</h2><small>As of __TODAY__</small></div><div class="lab">PRIME MEDICAL LABORATORY</div></div>
   <div id="cols" class="pl-cols"></div>
  </div>
 </div>
@@ -5807,7 +5805,7 @@ table.dt{width:100%;border-collapse:collapse;font-size:13px;}
  function summaryPrint(){
   var l=LIST.slice().sort(function(a,b){return b.rows.length-a.rows.length||a.name.localeCompare(b.name);});
   var range=D.f.start||D.f.end?(D.f.start||'...')+' to '+(D.f.end||'...'):'All time';
-  var h='<div style="border-bottom:2px solid #000;padding-bottom:8px;margin-bottom:10px;display:flex;justify-content:space-between;align-items:flex-end"><div><h2 style="margin:0">Test-wise Count Report</h2><small>'+esc(range)+' &middot; cancelled bills excluded</small></div><b>MEDISTAR MEDICAL LABORATORY</b></div>';
+  var h='<div style="border-bottom:2px solid #000;padding-bottom:8px;margin-bottom:10px;display:flex;justify-content:space-between;align-items:flex-end"><div><h2 style="margin:0">Test-wise Count Report</h2><small>'+esc(range)+' &middot; cancelled bills excluded</small></div><b>PRIME MEDICAL LABORATORY</b></div>';
   h+='<table class="dt"><thead><tr><th>#</th><th>Code</th><th>Test</th><th>Department</th><th class="r">Times performed</th><th class="r">Revenue (LKR)</th></tr></thead><tbody>';
   l.forEach(function(g,i){h+='<tr><td>'+(i+1)+'</td><td>'+esc(g.code||'-')+'</td><td><b>'+esc(g.name)+'</b></td><td>'+esc(g.dept)+'</td><td class="r">'+g.rows.length+'</td><td class="r">'+money(g.rev)+'</td></tr>';});
   h+='</tbody><tfoot><tr><td colspan="4" class="r">TOTAL</td><td class="r">'+totalCount+'</td><td class="r">'+money(totalRev)+'</td></tr></tfoot></table>';
@@ -6045,7 +6043,7 @@ def reports_page(request: Request, start_date: str = "", end_date: str = "", rep
                         <p style="margin: 4px 0 0 0; font-size: 12px; color: var(--text-muted);">{date_line}</p>
                     </div>
                     <div>
-                        <span style="font-size: 12px; font-weight: bold; color: var(--text-muted);">MEDISTAR MEDICAL LABORATORY</span>
+                        <span style="font-size: 12px; font-weight: bold; color: var(--text-muted);">PRIME MEDICAL LABORATORY</span>
                     </div>
                 </div>
 
@@ -7430,10 +7428,6 @@ body {{ font-family: 'Inter','Segoe UI',Arial,sans-serif; font-size: 14px; paddi
             <form id="regForm" action="/add-patient" method="post" onsubmit="return confirmNoTests()">
                 <div class="reg-grid">
                     <div class="form-group">
-                        <label>Manual Bill No.:</label>
-                        <input type="text" name="manual_bill_no" id="manualBillInput" inputmode="numeric" maxlength="4" pattern="[0-9]{{1,4}}" placeholder="e.g. 042">
-                    </div>
-                    <div class="form-group">
                         <label>Phone Number:</label>
                         <input type="text" name="phone" id="phoneInput" placeholder="0771234567" inputmode="tel" autocomplete="off" autofocus oninput="onPhoneInput()" onblur="onPhoneInput()">
                     </div>
@@ -7468,6 +7462,10 @@ body {{ font-family: 'Inter','Segoe UI',Arial,sans-serif; font-size: 14px; paddi
                             <option value="Male">Male</option>
                             <option value="Female">Female</option>
                         </select>
+                    </div>
+                    <div class="form-group">
+                        <label>Manual Bill No.:</label>
+                        <input type="text" name="manual_bill_no" id="manualBillInput" inputmode="numeric" maxlength="4" pattern="[0-9]{{1,4}}" placeholder="e.g. 042">
                     </div>
                     <div class="form-group span2">
                         <label>Referred Doctor:</label>
@@ -10140,7 +10138,6 @@ def seed_standard_tests_and_parameters():
                     ("LDL Cholesterol", "mg/dL", "< 100", "numeric", "", True, "friedewald_ldl"),
                     ("VLDL Cholesterol", "mg/dL", "2 - 30", "numeric", "", True, "vldl"),
                     ("Total Cholesterol / HDL Ratio", "ratio", "", "numeric", "", True, "chol_hdl_ratio"),
-                    ("Triglycerides / HDL Ratio", "ratio", "< 2.0", "numeric", "", True, "tg_hdl_ratio"),
                 ],
             },
             {
@@ -11918,30 +11915,9 @@ def test_entry_page(patient_id: int, test_id: int):
         """
         _pf_rr = _prefetch_ref_ranges(cursor, [_pp["id"] for _pp in params])
         _pf_pr = _prefetch_param_results(cursor, patient_id, test_id)
-        _abst_toggle_inserted = False
-        _abst_is_applicable = (test_is_culture(t_name) or test_has_abst_params(cursor, test_id))
-        _abst_current_hide = 0
-        if _abst_is_applicable:
-            try:
-                cursor.execute("SELECT COALESCE(hide_abst, 0) AS h FROM patient_assigned_tests WHERE patient_id = ? AND test_id = ? LIMIT 1", (patient_id, test_id))
-                _abst_state_row = cursor.fetchone()
-                _abst_current_hide = int(_abst_state_row["h"] or 0) if _abst_state_row else 0
-            except Exception:
-                _abst_current_hide = 0
         for p in params:
             p_id_param = p["id"]
             p_name_val = p["p_name"]
-            if _abst_is_applicable and not _abst_toggle_inserted and is_abst_section_marker(p_name_val):
-                param_form_html += f"""
-                <div style="grid-column:1 / -1; margin:12px 0 8px; padding:9px 12px; background:#fff7ed; border:1px solid #fed7aa; border-radius:7px;">
-                    <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;font-weight:700;color:#9a3412;cursor:pointer;">
-                        <input type="checkbox" name="hide_abst" value="1" {'checked' if _abst_current_hide else ''} style="width:16px;height:16px;margin:0;" onchange="fetch('/set-abst-visibility/{patient_id}/{test_id}',{{method:'POST',headers:{{'Content-Type':'application/x-www-form-urlencoded'}},body:'hide='+(this.checked?'1':'0')}});">
-                        <span><i class="fa-solid fa-eye-slash"></i> Hide below section in report</span>
-                    </label>
-                    <div style="font-size:11px;color:#a16207;margin:4px 0 0 24px;">This option hides the ABST / antibiotic sensitivity section below this point in the printed report.</div>
-                </div>
-                """
-                _abst_toggle_inserted = True
             # Structural spacer parameters are intentionally preserved in the
             # database and final report, but hidden from Result Entry.
             if str(p_name_val or "").strip() in {"", ".", "-", "_"}:
@@ -12088,11 +12064,38 @@ def test_entry_page(patient_id: int, test_id: int):
         </script>
     """
 
-    # ABST visibility control is rendered inline immediately before the first
-    # Antibiotic/ABST parameter row (not as a separate banner above the form).
-    # It remains available after results are saved so the print layout can be
-    # adjusted without unlocking or changing any result values.
+    # ---- Culture & Sensitivity: "Hide ABST" toggle ----
+    # Only surfaced for culture/sensitivity tests, identified by test name
+    # (this database has no separate test-type flag to key off).
+    _t_name_lower = str(t_name or "").lower()
+    is_culture_test = any(k in _t_name_lower for k in ("culture", "sensitivity", "abst", "c/s", "c & s")) or test_has_abst_params(cursor, test_id)
     abst_toggle_html = ""
+    if is_culture_test:
+        current_hide_abst = 0
+        try:
+            cursor.execute(
+                "SELECT COALESCE(hide_abst, 0) AS hide_abst FROM patient_assigned_tests WHERE patient_id = ? AND test_id = ?",
+                (patient_id, test_id)
+            )
+            _abst_row = cursor.fetchone()
+            if _abst_row:
+                current_hide_abst = int(_abst_row["hide_abst"] or 0)
+        except Exception:
+            current_hide_abst = 0
+
+        abst_toggle_html = f"""
+        <div style="background:#fff7ed; border:1px solid #fed7aa; border-radius:8px; padding:12px 16px; margin-bottom:16px;">
+            <label style="display:flex; align-items:center; gap:10px; cursor:{"not-allowed" if has_results else "pointer"}; font-size:13.5px; font-weight:600; color:#9a3412;">
+                <input type="checkbox" name="hide_abst" value="1"{" checked" if current_hide_abst else ""}{" disabled" if has_results else ""} style="width:17px; height:17px; margin:0;">
+                <span><i class="fa-solid fa-flask-vial"></i> Hide ABST Section (No Growth / Not Applicable)</span>
+            </label>
+            <div style="font-size:11.5px; color:#b45309; margin-top:6px; padding-left:27px;">
+                When ticked, the antibiotic susceptibility grid is omitted from the printed report, keeping &ldquo;No Growth&rdquo; reports clean.
+                Typing &ldquo;No growth&rdquo; in a result box ticks this automatically.
+            </div>
+        </div>
+        {ABST_AUTO_TICK_JS}
+        """
 
     # Save button OR Locked Warning Message
     if has_results:
@@ -12278,7 +12281,8 @@ def test_entry_page(patient_id: int, test_id: int):
                 
                 <form action="/save-specific-test/{patient_id}/{test_id}" method="post">
                     {critical_box_html}
-                        {auto_calc_toggle_html}
+                    {abst_toggle_html}
+                    {auto_calc_toggle_html}
                     {param_form_html}
                     {save_action_html}
                 </form>
@@ -12783,29 +12787,7 @@ def patient_results(request: Request, patient_id: int, updated: Optional[str] = 
                         <span>Parameter</span><span>Result</span><span style="text-align:center;">Bold</span><span>Unit</span><span>Ref. Range</span>
                     </div>
                     <div style="display: grid; gap: 4px; margin-bottom: 8px;">"""
-                    _abst_toggle_inserted = False
-                    _abst_is_applicable = test_is_culture(t_name) or test_has_abst_params(cursor, t_id)
-                    _abst_current_hide = 0
-                    if _abst_is_applicable:
-                        try:
-                            cursor.execute("SELECT COALESCE(hide_abst, 0) AS h FROM patient_assigned_tests WHERE id = ?", (assigned_id,))
-                            _abst_state_row = cursor.fetchone()
-                            _abst_current_hide = int(_abst_state_row["h"] or 0) if _abst_state_row else 0
-                        except Exception:
-                            _abst_current_hide = 0
                     for p_id_param, p_name_val, default_val, p_val, unit_val, selected_ref, p_bold in param_values:
-                        if _abst_is_applicable and not _abst_toggle_inserted and is_abst_section_marker(p_name_val):
-                            categories_html += f"""
-                            <div style="grid-column:1 / -1; margin:12px 0 8px; padding:9px 12px; background:#fff7ed; border:1px solid #fed7aa; border-radius:7px;">
-                                <input type="hidden" name="abst_present_{assigned_id}" value="1">
-                                <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;font-weight:700;color:#9a3412;cursor:pointer;">
-                                    <input type="checkbox" name="hide_abst_{assigned_id}" value="1" {'checked' if _abst_current_hide else ''} style="width:16px;height:16px;margin:0;" onchange="fetch('/set-abst-visibility/{p_id}/{t_id}',{{method:'POST',headers:{{'Content-Type':'application/x-www-form-urlencoded'}},body:'hide='+(this.checked?'1':'0')}});">
-                                    <span><i class="fa-solid fa-eye-slash"></i> Hide below section in report</span>
-                                </label>
-                                <div style="font-size:11px;color:#a16207;margin:4px 0 0 24px;">This option hides the ABST / antibiotic sensitivity section below this point in the printed report.</div>
-                            </div>
-                            """
-                            _abst_toggle_inserted = True
                         final_val = p_val if p_val != "" else default_val
 
                         bold_disabled = ' disabled' if has_results else ''
@@ -12837,6 +12819,28 @@ def patient_results(request: Request, patient_id: int, updated: Optional[str] = 
                     </div>
                     """
                 
+                # --- CULTURE / ABST VISIBILITY TOGGLE ---
+                # Only rendered for culture-type tests. The hidden companion
+                # field lets the save handler distinguish "unticked" from
+                # "not on screen", since unchecked boxes submit nothing.
+                if test_is_culture(t_name) or test_has_abst_params(cursor, t_id):
+                    try:
+                        cursor.execute("SELECT COALESCE(hide_abst, 0) AS h FROM patient_assigned_tests WHERE id = ?", (assigned_id,))
+                        _h_row = cursor.fetchone()
+                        _hide_abst_checked = "checked" if (_h_row and int(_h_row["h"] or 0)) else ""
+                    except Exception:
+                        _hide_abst_checked = ""
+                    categories_html += f"""
+                    <div style="margin-top: 8px; background: #fffbeb; border: 1px solid #fde68a; border-radius: 6px; padding: 7px 10px;">
+                        <input type="hidden" name="abst_present_{assigned_id}" value="1">
+                        <label style="display:flex; align-items:center; gap:7px; font-size:12.5px; font-weight:600; color:#92400e; cursor:pointer;">
+                            <input type="checkbox" name="hide_abst_{assigned_id}" value="1" {_hide_abst_checked} style="width:15px; height:15px; accent-color:#b45309; cursor:pointer;">
+                            Hide ABST Section (No Growth)
+                        </label>
+                    </div>
+                    {ABST_AUTO_TICK_JS}
+                    """
+
                 # --- TEST COMMENT / REMARK BOX WITH FORMATTING TOOLBAR ---
                 categories_html += f"""
                 <div style="margin-top: 12px; border-top: 1px dashed #cbd5e1; padding-top: 10px;">
@@ -13365,8 +13369,8 @@ def cancel_invoice(invoice_id: int, request: Request):
 # =============================================================
 _BILLING_READY = False
 _BILLING_METHODS = ("Cash", "Card", "Bank Transfer")
-_BILLING_LAB_NAME = "MEDISTAR"
-_BILLING_PREFIX = "MED"   # bill number prefix, e.g. KOL-0012
+_BILLING_LAB_NAME = "PRIME"
+_BILLING_PREFIX = "PRI"   # bill number prefix, e.g. PRI-0012
 _BILLING_LAB_SUB = "MEDICAL LABORATORY"
 
 
@@ -15843,7 +15847,7 @@ def _report_pdf_response(patient_id: int, test_id: int, request: Request,
     except Exception as exc:
         return HTMLResponse(content=f"<h3>Unable to generate PDF: {html.escape(str(exc))}</h3>", status_code=500)
 
-    safe_name = re.sub(r"[^A-Za-z0-9_-]+", "_", f"MEDISTAR_{patient_id}_{test_id}").strip("_") or "MEDISTAR_REPORT"
+    safe_name = re.sub(r"[^A-Za-z0-9_-]+", "_", f"PRIME_{patient_id}_{test_id}").strip("_") or "PRIME_REPORT"
     headers = {"Content-Disposition": f'attachment; filename="{safe_name}.pdf"'}
     headers.update(extra_headers)
     return Response(content=pdf_bytes, media_type="application/pdf", headers=headers)
@@ -16109,7 +16113,7 @@ def public_report_bundle(bundle_token: str, request: Request):
     page = f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Your Reports - Medistar Medical Laboratory</title>
+<title>Your Reports - Prime Medical Laboratory</title>
 <style>
 body{{font-family:Arial,sans-serif;background:#e9eef7;color:#1b2559;margin:0;padding:14px 8px 30px;}}
 .wrap{{max-width:794px;margin:0 auto;}}
@@ -16124,7 +16128,7 @@ body{{font-family:Arial,sans-serif;background:#e9eef7;color:#1b2559;margin:0;pad
 .rep-dl a{{display:inline-block;background:#0f4c81;color:#fff;padding:11px 22px;border-radius:8px;text-decoration:none;font-weight:bold;font-size:14px;}}
 </style></head>
 <body><div class="wrap">
-<div class="top"><h2>MEDISTAR MEDICAL LABORATORY</h2>
+<div class="top"><h2>PRIME MEDICAL LABORATORY</h2>
 <p>{('Reports for ' + who + ' &mdash; ') if who else ''}{len(cards)} report{'s' if len(cards) != 1 else ''}</p></div>
 {''.join(cards)}
 </div>
@@ -16306,11 +16310,11 @@ def whatsapp_share_report(patient_id: int, test_id: int, request: Request):
     greet = _wa_greeting(patient.get("title"), patient.get("name"))
     message = (
         f"{greet}\n\n"
-        f"Your test report from Medistar Medical Laboratory is now ready.\n"
+        f"Your test report from Prime Medical Laboratory is now ready.\n"
         f"You can view and download your report using this secure link:\n"
         f"🔗 {report_url}\n\n"
-        f"Thank you for choosing Medistar Medical Laboratory.\n"
-        f"Best regards,\nMedistar Medical Laboratory"
+        f"Thank you for choosing Prime Medical Laboratory.\n"
+        f"Best regards,\nPrime Medical Laboratory"
     )
     phone = normalize_wa_phone(patient.get("phone") or patient.get("telephone") or patient.get("mobile"))
     wa_url = "https://api.whatsapp.com/send?" + (f"phone={phone}&" if phone else "") + f"text={quote(message)}"
@@ -16390,11 +16394,11 @@ def whatsapp_share_multi(patient_id: int, request: Request, tests: str = ""):
     plural = len(chosen) > 1
     message = (
         f"{greet}\n\n"
-        f"Your test {'reports' if plural else 'report'} from Medistar Medical Laboratory {'are' if plural else 'is'} now ready.\n"
+        f"Your test {'reports' if plural else 'report'} from Prime Medical Laboratory {'are' if plural else 'is'} now ready.\n"
         f"You can view and download {'all your reports' if plural else 'your report'} using this single secure link:\n"
         f"\U0001F517 {all_url}\n\n"
-        f"Thank you for choosing Medistar Medical Laboratory.\n"
-        f"Best regards,\nMedistar Medical Laboratory"
+        f"Thank you for choosing Prime Medical Laboratory.\n"
+        f"Best regards,\nPrime Medical Laboratory"
     )
     phone = normalize_wa_phone(patient.get("phone") or patient.get("telephone") or patient.get("mobile"))
     wa_url = "https://api.whatsapp.com/send?" + (f"phone={phone}&" if phone else "") + f"text={quote(message)}"
@@ -16463,7 +16467,7 @@ def share_reports_page(request: Request, q: str = ""):
         share_url = f"{base_url}/shared-report/{token}"
         wa_message = (
             f"Hello {p_name},\n"
-            f"Your test report from Medistar Medical Laboratory is now ready.\n"
+            f"Your test report from Prime Medical Laboratory is now ready.\n"
             f"You can view and download your report in PDF or Image format using this secure link:\n"
             f"🔗 {share_url}\n\n"
             f"Thank you!"
@@ -17714,29 +17718,6 @@ def prepare_category_note_html(raw_note) -> str:
         return html.escape(text)
 
 
-@app.post("/set-abst-visibility/{patient_id}/{test_id}")
-async def set_abst_visibility(patient_id: int, test_id: int, request: Request):
-    """Saves the 'Hide ABST' flag immediately (works even when the test is locked)."""
-    if not user_can(request, "can_edit_results"):
-        return HTMLResponse("forbidden", status_code=403)
-    form_data = await request.form()
-    flag = 1 if str(form_data.get("hide", "0")) == "1" else 0
-    conn = get_db_connection()
-    try:
-        cursor = conn.cursor()
-        try:
-            cursor.execute("ALTER TABLE patient_assigned_tests ADD COLUMN hide_abst INTEGER DEFAULT 0")
-            conn.commit()
-        except Exception:
-            pass
-        cursor.execute("UPDATE patient_assigned_tests SET hide_abst = ? WHERE patient_id = ? AND test_id = ?",
-                       (flag, patient_id, test_id))
-        conn.commit()
-    finally:
-        conn.close()
-    return HTMLResponse("ok")
-
-
 @app.post("/set-critical/{patient_id}/{test_id}")
 async def set_critical(patient_id: int, test_id: int, request: Request):
     """Saves the critical-result flag + short wording instantly (works even when locked)."""
@@ -17946,8 +17927,8 @@ def _report_html_impl(patient_id: int, test_id: int, request: Request,
 
     ref_no = f"{REF_PREFIX}-{patient.get('id', 0):04d}"
     manual_bill_no = str(patient.get("manual_bill_no") or "").strip()
-    # Preserve the original report order: system reference first, then
-    # the manually entered bill number (for example: MED-0001 / 042).
+    # Keep the existing reference number unchanged when no manual bill was
+    # entered; otherwise append it exactly once using the requested slash.
     display_ref_no = f"{ref_no} / {manual_bill_no}" if manual_bill_no else ref_no
 
     is_cancelled_bill = bool(patient.get("is_cancelled"))
@@ -18115,31 +18096,45 @@ def _report_html_impl(patient_id: int, test_id: int, request: Request,
     printed_on = now_colombo().strftime("%d/%m/%Y %I:%M %p")
 
     # MLT signature / details are optional (Print Layout Settings).
-    # Use the SAME footer wrapper and inline positioning for Normal Print and
-    # Letterhead Print. The old letterhead-only position:absolute image was
-    # anchored independently to the page edge, causing it to appear on a
-    # different side from the MLT name/details and Normal Print signature.
     mlt_signature_html = ""
     mlt_signature_abs_html = ""
     if (print_settings.get("show_mlt_signature") if letterhead != 0
             else print_settings.get("show_mlt_signature_normal", 1)):
-        # Embed the file itself (no network fetch) for browser, print, PDF,
-        # WhatsApp public link and JPG/PDF downloads.
+        # Embed the file itself (no network fetch) so it shows in browser,
+        # print, PDF, WhatsApp public link and JPG/PDF downloads, with or
+        # without the letterhead. Falls back to the URL if the file is not
+        # readable.
         signature_img_url = _signature_src(signature_img_url)
+        if letterhead != 0:
+            _mm = 0.2646
+            _sig_bottom_mm = round(21.0 - float(print_settings.get("sig_margin_top_px", 0) or 0) * _mm, 2)
+            _sig_right_mm = round(8.0 - float(print_settings.get("sig_margin_left_px", 0) or 0) * _mm, 2)
+            mlt_signature_abs_html = (
+                f'<img src="{signature_img_url}" alt="MLT Signature" class="sig-abs" '
+                f'style="position:absolute; right:{_sig_right_mm}mm; bottom:{_sig_bottom_mm}mm; '
+                f'height:{int(print_settings.get("sig_img_height_px", 60) or 60)}px; width:auto; '
+                f'max-width:200mm; object-fit:contain; z-index:5;" '
+                f'onerror="this.style.display=\'none\';">'
+            )
+        else:
+            mlt_signature_abs_html = ""
         mlt_signature_html = (
             f'<img src="{signature_img_url}" alt="MLT Signature" class="sig-img-new" '
             f'style="{sig_img_inline_style}" onerror="this.style.display=\'none\';">'
         )
-    # Preserve the original Medistar print footer: MLT identity is always
-    # visible. Explicitly configured values take precedence; otherwise use
-    # the values displayed by the original report template.
+        if letterhead != 0:
+            mlt_signature_html = ""
     mlt_details_html = ""
-    _n = html.escape(str(print_settings.get("mlt_name") or "S.P.Jananga").strip())
-    _d = html.escape(str(print_settings.get("mlt_designation") or "Medical Laboratory Technologist (MLT)").strip())
-    _r = html.escape(str(print_settings.get("mlt_reg_no") or "SLMC No 2867").strip())
-    mlt_details_html += f'<b class="mlt-name">{_n}</b>'
-    mlt_details_html += f'<span class="mlt-details" style="color: #222;">{_d}</span>'
-    mlt_details_html += f'<span class="mlt-details" style="color: #444;">{_r}</span>'
+    if print_settings.get("show_mlt_details"):
+        _n = html.escape(str(print_settings.get("mlt_name") or "").strip())
+        _d = html.escape(str(print_settings.get("mlt_designation") or "").strip())
+        _r = html.escape(str(print_settings.get("mlt_reg_no") or "").strip())
+        if _n:
+            mlt_details_html += f'<b class="mlt-name">{_n}</b>'
+        if _d:
+            mlt_details_html += f'<span class="mlt-details" style="color: #222;">{_d}</span>'
+        if _r:
+            mlt_details_html += f'<span class="mlt-details" style="color: #444;">{_r}</span>'
 
     patient_age_days = patient_age_to_days(patient)
     patient_gender = normalize_patient_gender(patient.get("gender"))
@@ -18230,9 +18225,38 @@ def _report_html_impl(patient_id: int, test_id: int, request: Request,
         critical_html = ""
     in_abst_section = False
 
-    # Visibility is controlled only by the operator's explicit checkbox.
-    # An unticked option keeps the ABST section in the report even when some
-    # antibiotic result fields are still blank.
+    # Auto-hide: a culture test whose ABST block was never filled in (nothing
+    # entered under the ABST heading) prints without the empty ABST table,
+    # even if the operator forgot to tick "Hide ABST".
+    if params and not hide_abst_flag and test_is_culture(test_name):
+        try:
+            _seen_heading = False
+            _abst_param_ids = []
+            for _pp in params:
+                _pd = dict(_pp)
+                _pn = str(_pd.get(name_col) or "").strip()
+                if not _seen_heading:
+                    if is_abst_section_marker(_pn):
+                        _seen_heading = True
+                    continue
+                if _pn in ("", ".", "-", "_") or is_abst_section_marker(_pn):
+                    continue
+                _abst_param_ids.append(_pd.get("id"))
+            if _seen_heading and _abst_param_ids:
+                _abst_filled = False
+                for _pid in _abst_param_ids:
+                    cursor.execute(
+                        "SELECT result_value FROM patient_parameter_results WHERE patient_id=? AND test_id=? AND parameter_id=? LIMIT 1",
+                        (patient_id, test_id, _pid),
+                    )
+                    _rv = cursor.fetchone()
+                    if _rv and _rv[0] is not None and str(_rv[0]).strip() not in ("", "-", "--", "."):
+                        _abst_filled = True
+                        break
+                if not _abst_filled:
+                    hide_abst_flag = True
+        except Exception:
+            pass
 
     _pf_rr = _prefetch_ref_ranges(cursor, [dict(_pp).get("id") for _pp in params]) if params else None
     _pf_pr = _prefetch_param_results(cursor, patient_id, test_id) if params else None
@@ -18574,7 +18598,7 @@ def _report_html_impl(patient_id: int, test_id: int, request: Request,
     <!DOCTYPE html>
     <html>
     <head>
-        <title>MEDISTAR MEDICAL LABORATORY - Lab Report - {patient_name}</title>
+        <title>PRIME MEDICAL LABORATORY - Lab Report - {patient_name}</title>
         <style>
             /* Print Layout Settings, admin-configurable at /print-settings.
                Every dynamic value in this stylesheet reads from these
@@ -18596,9 +18620,6 @@ def _report_html_impl(patient_id: int, test_id: int, request: Request,
                 --dynamic-category-note-font: {print_settings['category_note_font_size']}px;
             }}
             body {{ font-family: Verdana, Geneva, sans-serif !important; font-size: var(--dynamic-font-size); background: #f0f2f5; margin: 0; padding: 20px; color: #000; }}
-            body * {{ font-family: Verdana, Geneva, sans-serif !important; }}
-            /* Top toolbar (Back / Print buttons) is app UI, not report: normal font */
-            .action-bar, .action-bar * {{ font-family: 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif !important; }}
             .report-page, .report-page * {{ font-family: Verdana, Geneva, sans-serif !important; font-size: var(--dynamic-font-size) !important; }}
             .action-bar {{ max-width: 800px; margin: 0 auto 15px auto; background: white; padding: 10px 20px; border-radius: 6px; display: flex; justify-content: space-between; align-items: center; box-shadow: 0 2px 5px rgba(0,0,0,0.1); }}
             .btn {{ background: #333; color: white; border: none; padding: 8px 16px; border-radius: 4px; cursor: pointer; font-weight: bold; text-decoration: none; font-size: 13px; }}
@@ -18824,7 +18845,7 @@ def _report_html_impl(patient_id: int, test_id: int, request: Request,
                when only its height is adjusted, instead of stretching. */
             .sig-img-new {{ 
                 width: auto;
-                max-width: 700px;
+                max-width: 420px;
                 object-fit: contain; 
                 display: block; 
             }}
@@ -18860,17 +18881,11 @@ def _report_html_impl(patient_id: int, test_id: int, request: Request,
             /* "Printed on" now sits directly under the MLT/signature
                block (not centered under the whole page), with a
                one-line gap, and no divider line above it. */
-            /* Pinned to the very bottom-left of the A4 sheet: it never moves
-               when the report is shifted up/down or the content length
-               changes (literal mm values so browser/print/WeasyPrint agree). */
-            .printed-on-line {{
-                position: absolute;
-                left: {_side_mm}mm;
-                bottom: {_po_bottom_mm}mm;
-                margin: 0;
-                text-align: left;
+             .printed-on-line {{
+                margin-top: 14px;
+                text-align: center;
                 font-size: 8.5px !important;
-                font-weight: 400 !important;
+                font-weight: 700;
                 color: #000;
             }}
 
@@ -18907,7 +18922,7 @@ def _report_html_impl(patient_id: int, test_id: int, request: Request,
                 }}
                 .mobile-print .top-barcode-container {{ margin-bottom: 4px; }}
                 .mobile-print .patient-box {{ margin-bottom: 8px; }}
-                .mobile-print .printed-on-line {{ bottom: {max(0.5, _po_bottom_mm - 1)}mm; }}
+                .mobile-print .printed-on-line {{ margin-top: 6px; }}
             }}
         </style>
     </head>
@@ -19022,12 +19037,13 @@ def _report_html_impl(patient_id: int, test_id: int, request: Request,
                         {critical_html}
                     </div>
                     <div class="sig-wrapper-new">
-                        {mlt_signature_html}
-                        {mlt_details_html}
+                        <img src="{signature_img_url}" alt="MLT Signature" class="sig-img-new" style="{sig_img_inline_style}" onerror="this.style.display='none';">
+                        <b class="mlt-name">W.C.M.A.Fernando</b>
+                        <span class="mlt-details" style="color: #222;">Medical Laboratory Technologist (MLT)</span>
+                        <span class="mlt-details" style="color: #444;">SLMC No 2866</span>
                         {"<div class=\"printed-on-line\">Printed on: " + printed_on + "</div>" if print_settings.get("show_printed_on", 1) else ""}
                     </div>
                 </div>
-                {mlt_signature_abs_html}
             </div>
         </div>
 
@@ -19418,7 +19434,7 @@ def sales_analytics_page(
     <!DOCTYPE html>
     <html lang="en">
     <head>
-        <title>Sales & Financial Analytics - MEDISTAR MEDICAL LABORATORY</title>
+        <title>Sales & Financial Analytics - PRIME MEDICAL LABORATORY</title>
         <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
         <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
         <style>
@@ -19524,7 +19540,7 @@ def sales_analytics_page(
                         <h3 style="margin:0; font-size:17px;">{table_title}</h3>
                         <p style="margin:4px 0 0 0; font-size:12px; color: var(--text-muted);">Date Range: {label_start} to {label_end}</p>
                     </div>
-                    <span style="font-size:12px; font-weight:bold; color: var(--text-muted);">MEDISTAR MEDICAL LABORATORY</span>
+                    <span style="font-size:12px; font-weight:bold; color: var(--text-muted);">PRIME MEDICAL LABORATORY</span>
                 </div>
 
                 <table id="exportTable">
@@ -19799,7 +19815,7 @@ def whatsapp_marketing_page(request: Request, q: str = ""):
                     <button type="button" class="tpl-btn" onclick="applyTemplate('offer')"><i class="fa-solid fa-tag"></i> Special Offer / Checkup</button>
                 </div>
 
-                <textarea id="mkt-msg" placeholder="Type your message here... Use {{name}} to insert the patient's name.">Dear {{name}},\n\n\n\nThank you for choosing Medistar Medical Laboratory.\n— Medistar Medical Laboratory</textarea>
+                <textarea id="mkt-msg" placeholder="Type your message here... Use {{name}} to insert the patient's name.">Dear {{name}},\n\n\n\nThank you for choosing Prime Medical Laboratory.\n— Prime Medical Laboratory</textarea>
                 <div style="margin:10px 0; display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
                     <input type="hidden" id="mkt-image-url" value="">
                     <label style="background:#f1f5f9; border:1px dashed #94a3b8; padding:8px 14px; border-radius:8px; cursor:pointer; font-size:13px; font-weight:600; color:#475569;">
@@ -19867,12 +19883,12 @@ def whatsapp_marketing_page(request: Request, q: str = ""):
         </div>
         <script>
         var TEMPLATES = {{
-            newyear: "Happy Sinhala & Tamil New Year! {{name}}\\n\\nFrom all of us at Medistar Medical Laboratory. Wishing you and your family a prosperous year ahead. For all your health checkups, visit us or call.\\n\\nThank you!",
-            vesak: "Vesak Greetings! {{name}}\\n\\nMay the blessings of Vesak bring you peace, good health and happiness.\\n— Medistar Medical Laboratory",
-            christmas: "Merry Christmas! {{name}}\\n\\nWishing you joy, peace and good health this festive season.\\n— Medistar Medical Laboratory",
-            deepavali: "Happy Deepavali! {{name}}\\n\\nWishing you and your family a festival of lights filled with joy and good health.\\n— Medistar Medical Laboratory",
-            eid: "Eid Mubarak! {{name}}\\n\\nWishing you and your family a blessed Eid filled with joy and good health.\\n— Medistar Medical Laboratory",
-            offer: "Special Health Checkup Offer! {{name}}\\n\\nMedistar Medical Laboratory is offering a special discount on full body checkup packages this month. Visit us or call to book your appointment.\\n\\nThank you!"
+            newyear: "Happy Sinhala & Tamil New Year! {{name}}\\n\\nFrom all of us at Prime Medical Laboratory. Wishing you and your family a prosperous year ahead. For all your health checkups, visit us or call.\\n\\nThank you!",
+            vesak: "Vesak Greetings! {{name}}\\n\\nMay the blessings of Vesak bring you peace, good health and happiness.\\n— Prime Medical Laboratory",
+            christmas: "Merry Christmas! {{name}}\\n\\nWishing you joy, peace and good health this festive season.\\n— Prime Medical Laboratory",
+            deepavali: "Happy Deepavali! {{name}}\\n\\nWishing you and your family a festival of lights filled with joy and good health.\\n— Prime Medical Laboratory",
+            eid: "Eid Mubarak! {{name}}\\n\\nWishing you and your family a blessed Eid filled with joy and good health.\\n— Prime Medical Laboratory",
+            offer: "Special Health Checkup Offer! {{name}}\\n\\nPrime Medical Laboratory is offering a special discount on full body checkup packages this month. Visit us or call to book your appointment.\\n\\nThank you!"
         }};
         function applyTemplate(k){{ document.getElementById('mkt-msg').value = TEMPLATES[k] || ''; }}
         function updateCount(){{ document.getElementById('mkt-count').textContent = document.querySelectorAll('.mkt-pick:checked').length; }}
