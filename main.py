@@ -6149,9 +6149,9 @@ body { font-family: 'Inter','Segoe UI',Arial,sans-serif; background: #f4f7fb; pa
 .pd-field { display: flex; flex-direction: column; gap: 5px; flex: 1 1 160px; min-width: 0; }
 .pd-field.grow { flex: 2 1 240px; }
 .pd-field label { font-size: 12px; font-weight: 700; color: var(--text,#12296b); }
-.pd-field input { height: 38px; padding: 0 10px; border-radius: 6px; border: 1px solid var(--border,#cbd5e1); background: var(--card,#fff);
+.pd-field input, .pd-field select { height: 38px; padding: 0 10px; border-radius: 6px; border: 1px solid var(--border,#cbd5e1); background: var(--card,#fff);
                   color: var(--text,#12296b); font-size: 13.5px; font-family: inherit; width: 100%; outline: none; }
-.pd-field input:focus { border-color: var(--primary,#0d47a1); box-shadow: 0 0 0 2px rgba(25,118,210,.25); }
+.pd-field input:focus, .pd-field select:focus { border-color: var(--primary,#0d47a1); box-shadow: 0 0 0 2px rgba(25,118,210,.25); }
 .pd-actions { display: flex; gap: 8px; }
 .pd-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 38px; padding: 0 16px; border-radius: 6px;
           font-size: 13px; font-weight: 700; cursor: pointer; border: 1px solid var(--border,#cbd5e1); background: var(--card,#fff);
@@ -6203,13 +6203,13 @@ def _pd_fmt_dt(raw):
 
 
 def _pd_tabs(active):
-    """The Active Patients / Cancel Bills tab switcher (same links as before)."""
-    a_on = " is-on" if active == "active" else ""
-    c_on = " is-on" if active == "cancel" else ""
+    """Today's Patients / All Patients / Cancel Bills tab switcher."""
+    on = lambda k: " is-on" if active == k else ""
     return (
         '<div class="pd-tabs">'
-        f'<a class="pd-tab{a_on}" href="/patients-dashboard"><i class="fa-solid fa-users"></i> Active Patients</a>'
-        f'<a class="pd-tab pd-tab-danger{c_on}" href="/patients-dashboard?tab=cancel_bills"><i class="fa-solid fa-ban"></i> Cancel Bills</a>'
+        f'<a class="pd-tab{on("today")}" href="/patients-dashboard"><i class="fa-solid fa-calendar-day"></i> Today\'s Patients</a>'
+        f'<a class="pd-tab{on("all")}" href="/patients-dashboard?tab=all"><i class="fa-solid fa-users"></i> All Patients</a>'
+        f'<a class="pd-tab pd-tab-danger{on("cancel")}" href="/patients-dashboard?tab=cancel_bills"><i class="fa-solid fa-ban"></i> Cancel Bills</a>'
         '</div>'
     )
 
@@ -6630,6 +6630,9 @@ def patients_dashboard(
     cancelled_bill: Optional[str] = Query(None),
     tab: str = Query("active"),
     msg: Optional[str] = Query(None),
+    test: Optional[str] = Query(None),
+    doctor: Optional[str] = Query(None),
+    center: Optional[str] = Query(None),
 ):
     conn = get_db_connection()
     cursor = conn.cursor()
@@ -6648,6 +6651,24 @@ def patients_dashboard(
     # Cancelled bills must never appear in the active patient list.
     where_sql = "WHERE (is_cancelled IS NULL OR is_cancelled = 0)"
     where_params = []
+
+    # Plain visit = today's patients. Any search/filter looks through all patients.
+    is_all = tab == "all" or any((v or "").strip() for v in (search, start_date, end_date, test, doctor, center))
+    today = now_colombo()
+    if not is_all:
+        where_sql += " AND DATE(created_at) = ?"
+        where_params.append(today.strftime("%Y-%m-%d"))
+
+    center_expr = "COALESCE(NULLIF(center, ''), collecting_center, '')"
+    if (test or "").strip().isdigit():
+        where_sql += " AND id IN (SELECT patient_id FROM patient_assigned_tests WHERE test_id = ?)"
+        where_params.append(int(test))
+    if (doctor or "").strip():
+        where_sql += " AND doctor = ?"
+        where_params.append(doctor.strip())
+    if (center or "").strip():
+        where_sql += f" AND {center_expr} = ?"
+        where_params.append(center.strip())
 
     if search and search.strip():
         search_term = f"%{_norm_scan(search)}%"
@@ -6681,7 +6702,7 @@ def patients_dashboard(
     # table actually renders (id, title, name, created_at) - not the
     # entire patients row, and not the entire patient history.
     query = f"""
-        SELECT id, title, name, created_at
+        SELECT id, title, name, created_at, doctor, {center_expr} AS center_name
         FROM patients
         {where_sql}
         ORDER BY id DESC
@@ -6703,6 +6724,17 @@ def patients_dashboard(
     # a single page load. Below, the whole page's data is fetched with
     # 3 queries total (regardless of how many patients are on the page),
     # using WHERE patient_id IN (...) plus in-memory grouping.
+    cursor.execute("SELECT code, name FROM doctors ORDER BY name")
+    doctor_rows = cursor.fetchall()
+    doctor_names = {str(d["code"]): str(d["name"] or d["code"]) for d in doctor_rows}
+
+    test_opts, center_opts = [], []
+    if is_all:
+        cursor.execute(f"SELECT id, {test_code_col} AS code FROM tests ORDER BY {test_code_col}")
+        test_opts = [(str(r["id"]), str(r["code"] or r["id"])) for r in cursor.fetchall()]
+        cursor.execute("SELECT center_name FROM collecting_centers ORDER BY center_name")
+        center_opts = [(str(r["center_name"]), str(r["center_name"])) for r in cursor.fetchall() if r["center_name"]]
+
     tests_by_patient = {}
     verified_patient_ids = set()
 
@@ -6770,11 +6802,18 @@ def patients_dashboard(
         else:
             status_badge = '<span class="pd-badge pd-wait"><i class="fa-solid fa-hourglass-half"></i> Pending</span>'
 
+        extra_cells = ""
+        if is_all:
+            doc = str(pat["doctor"] or "").strip()
+            doc = "" if doc == "None" else doctor_names.get(doc, doc)
+            extra_cells = f'<td>{_e(doc or "-")}</td><td>{_e(pat["center_name"] or "-")}</td>'
+
         table_rows_html += f"""
         <tr>
             <td class="pd-ref">{_e(ref_no)}</td>
             <td class="pd-name">{_e(patient_name)}</td>
             <td class="pd-tests">{tests_display}</td>
+            {extra_cells}
             <td class="pd-date">{date_cell}</td>
             <td>
                 <a href="/patient-results/{p_id}" title="Open results / print">{status_badge}</a>
@@ -6782,9 +6821,9 @@ def patients_dashboard(
         </tr>"""
 
     if not table_rows_html:
-        table_rows_html = """
+        table_rows_html = f"""
         <tr class="pd-empty">
-            <td colspan="5">
+            <td colspan="{7 if is_all else 5}">
                 🔍 කිසිදු රෝගියෙකු හමු නොවී ඇත (No matching patients found).
             </td>
         </tr>
@@ -6796,6 +6835,11 @@ def patients_dashboard(
     # filters in the querystring so paging never loses the active filter.
     def _page_url(target_page):
         qs = [f"page={target_page}"]
+        if is_all:
+            qs.append("tab=all")
+        for key, value in (("test", test), ("doctor", doctor), ("center", center)):
+            if value:
+                qs.append(f"{key}={quote(value)}")
         if search:
             qs.append(f"search={quote(search)}")
         if start_date:
@@ -6829,6 +6873,54 @@ def patients_dashboard(
         </div>
         """
 
+    def _options(items, chosen, all_label):
+        return f'<option value="">{all_label}</option>' + "".join(
+            f'<option value="{_e(v)}"{" selected" if v == chosen else ""}>{_e(t)}</option>' for v, t in items)
+
+    if is_all:
+        doctor_opts = [(c, f"{n} ({c})") for c, n in doctor_names.items()]
+        top_html = f"""
+            <form method="get" action="/patients-dashboard" class="pd-filter">
+                <input type="hidden" name="tab" value="all">
+                <div class="pd-field grow">
+                    <label for="pdSearch">Search Patient (Name, Ref No, Phone)</label>
+                    <input id="pdSearch" type="text" name="search" value="{html.escape(search or '', quote=True)}" placeholder="Type name, ref no or phone no...">
+                </div>
+                <div class="pd-field">
+                    <label for="pd_test">Test</label>
+                    <select id="pd_test" name="test">{_options(test_opts, test, "All tests")}</select>
+                </div>
+                <div class="pd-field">
+                    <label for="pd_doctor">Doctor (Code)</label>
+                    <select id="pd_doctor" name="doctor">{_options(doctor_opts, doctor, "All doctors")}</select>
+                </div>
+                <div class="pd-field">
+                    <label for="pd_center">Center</label>
+                    <select id="pd_center" name="center">{_options(center_opts, center, "All centers")}</select>
+                </div>
+                <div class="pd-field">
+                    <label for="pdStart">Start Date</label>
+                    <input id="pdStart" type="date" name="start_date" value="{html.escape(start_date or '', quote=True)}">
+                </div>
+                <div class="pd-field">
+                    <label for="pdEnd">End Date</label>
+                    <input id="pdEnd" type="date" name="end_date" value="{html.escape(end_date or '', quote=True)}">
+                </div>
+                <div class="pd-actions">
+                    <button type="submit" class="pd-btn pd-btn-primary"><i class="fa-solid fa-magnifying-glass"></i> Search</button>
+                    <a href="/patients-dashboard?tab=all" class="pd-btn">Reset</a>
+                </div>
+            </form>
+            """
+    else:
+        top_html = f"""
+            <div class="pd-notice ok" style="flex-wrap:wrap;">
+                <i class="fa-solid fa-calendar-day"></i> Patients registered today — {today.strftime("%d %b %Y")} &nbsp;|&nbsp; {total_patients} patients
+                <span class="pd-muted" style="margin-left:auto;">Older patients: use the <b>All Patients</b> tab</span>
+            </div>
+        """
+    extra_heads = "<th>Doctor</th><th>Center</th>" if is_all else ""
+
     return f"""
     <!DOCTYPE html>
     <html>
@@ -6842,28 +6934,11 @@ def patients_dashboard(
             <a href="/dashboard" class="back-link">&larr; Back to Dashboard</a>
             <h2 style="margin:0; font-size:20px;">Patients Result Management Dashboard</h2>
 
-            {_pd_tabs("active")}
+            {_pd_tabs("all" if is_all else "today")}
 
             {cancelled_notice}
 
-            <form method="get" action="/patients-dashboard" class="pd-filter">
-                <div class="pd-field grow">
-                    <label for="pdSearch">Search Patient (Name, Ref No, Phone)</label>
-                    <input id="pdSearch" type="text" name="search" value="{html.escape(search or '', quote=True)}" placeholder="Type name, ref no or phone no...">
-                </div>
-                <div class="pd-field">
-                    <label for="pdStart">Start Date</label>
-                    <input id="pdStart" type="date" name="start_date" value="{html.escape(start_date or '', quote=True)}">
-                </div>
-                <div class="pd-field">
-                    <label for="pdEnd">End Date</label>
-                    <input id="pdEnd" type="date" name="end_date" value="{html.escape(end_date or '', quote=True)}">
-                </div>
-                <div class="pd-actions">
-                    <button type="submit" class="pd-btn pd-btn-primary"><i class="fa-solid fa-magnifying-glass"></i> Search</button>
-                    <a href="/patients-dashboard" class="pd-btn">Reset</a>
-                </div>
-            </form>
+            {top_html}
 
             <div class="pd-tablewrap">
                 <table class="pd-table">
@@ -6872,6 +6947,7 @@ def patients_dashboard(
                             <th>Ref No</th>
                             <th>Patient Name</th>
                             <th>Assigned Tests</th>
+                            {extra_heads}
                             <th>Date</th>
                             <th>Status / Action</th>
                         </tr>
@@ -17976,18 +18052,9 @@ def _report_html_impl(patient_id: int, test_id: int, request: Request,
 
     recv_parsed = format_report_datetime(recv_raw_value) if recv_raw_value else None
     received_on = recv_parsed if recv_parsed else "N/A"
-    # The barcode itself carries: ref no | name | age | date time (nothing is
-    # printed under it). Plain ASCII only (Code 128-B); long names are cut so the
-    # barcode stays scannable.
-    def _bc_clean(x):
-        return " ".join(str(x or "").encode("ascii", "ignore").decode("ascii").split())
-    _bc_age = _bc_clean(str(gender_age or "").split("/")[-1]).replace(" ", "")
-    _bc_dt = _bc_clean(received_on)
-    try:
-        _bc_dt = datetime.strptime(_bc_dt, "%d/%m/%Y %I:%M %p").strftime("%d/%m/%y %H:%M")
-    except Exception:
-        pass
-    barcode_payload = "|".join(x for x in (_bc_clean(ref_no), _bc_clean(patient_name)[:18], _bc_age, _bc_dt) if x and x != "N/A")
+    # Reference number only: a short Code 128 has wide bars, so it prints
+    # clearly and scans (long text turned into a solid black strip).
+    barcode_payload = str(ref_no)
 
     department = "GENERAL"
     specimen = "N/A"
