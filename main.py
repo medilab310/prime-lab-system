@@ -3911,7 +3911,7 @@ __SHELL_HEADER__
               <div class="ms-stat-sub"><span class="ms-trend down"><i class="fa-solid fa-hourglass-half"></i> awaiting results</span></div>
             </div>
             <div class="ms-stat-spark"><svg viewBox="0 0 120 30" preserveAspectRatio="none"><defs><linearGradient id="spk4" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#f59e0b" stop-opacity="0.3"/><stop offset="100%" stop-color="#f59e0b" stop-opacity="0.02"/></linearGradient></defs><path d="M0.0,19.5 L13.3,15.6 L26.7,17.4 L40.0,12.6 L53.3,15.0 L66.7,9.6 L80.0,11.4 L93.3,6.6 L106.7,8.4 L120.0,3.6 L120,30 L0,30 Z" fill="url(#spk4)"/><path d="M0.0,19.5 L13.3,15.6 L26.7,17.4 L40.0,12.6 L53.3,15.0 L66.7,9.6 L80.0,11.4 L93.3,6.6 L106.7,8.4 L120.0,3.6" fill="none" stroke="#f59e0b" stroke-width="2" stroke-linecap="round"/></svg></div>
-            <a href="/patients-dashboard" class="ms-stat-link">View Pending <i class="fa-solid fa-chevron-right"></i></a>
+            <a href="/patients-dashboard?tab=pending" class="ms-stat-link">View Pending <i class="fa-solid fa-chevron-right"></i></a>
           </div>
         </div>
 
@@ -6209,6 +6209,7 @@ def _pd_tabs(active):
         '<div class="pd-tabs">'
         f'<a class="pd-tab{on("today")}" href="/patients-dashboard"><i class="fa-solid fa-calendar-day"></i> Today\'s Patients</a>'
         f'<a class="pd-tab{on("all")}" href="/patients-dashboard?tab=all"><i class="fa-solid fa-users"></i> All Patients</a>'
+        f'<a class="pd-tab{on("pending")}" href="/patients-dashboard?tab=pending"><i class="fa-solid fa-hourglass-half"></i> Pending Reports</a>'
         f'<a class="pd-tab pd-tab-danger{on("cancel")}" href="/patients-dashboard?tab=cancel_bills"><i class="fa-solid fa-ban"></i> Cancel Bills</a>'
         '</div>'
     )
@@ -6653,9 +6654,14 @@ def patients_dashboard(
     where_params = []
 
     # Plain visit = today's patients. Any search/filter looks through all patients.
-    is_all = tab == "all" or any((v or "").strip() for v in (search, start_date, end_date, test, doctor, center))
+    # Today and Pending tabs keep their own view while searching.
+    is_pending = tab == "pending"
+    is_all = tab == "all" or (tab not in ("today", "pending") and any((v or "").strip() for v in (search, start_date, end_date, test, doctor, center)))
     today = now_colombo()
-    if not is_all:
+    if is_pending:
+        # Same rule as the dashboard "Pending Reports" count.
+        where_sql += " AND id IN (SELECT patient_id FROM patient_assigned_tests WHERE saved_at IS NULL)"
+    elif not is_all:
         where_sql += " AND DATE(created_at) = ?"
         where_params.append(today.strftime("%Y-%m-%d"))
 
@@ -6672,9 +6678,11 @@ def patients_dashboard(
 
     if search and search.strip():
         search_term = f"%{_norm_scan(search)}%"
-        if _ref_id(search) is not None:
+        hash_ref = re.fullmatch(r"#\s*(\d+)", search.strip())
+        ref_id = int(hash_ref.group(1)) if hash_ref else _ref_id(search)
+        if ref_id is not None:
             where_sql += " AND id = ?"
-            where_params.append(_ref_id(search))
+            where_params.append(ref_id)
         else:
             _pc, _pp = _phone_sql_clause("phone", search)
             where_sql += " AND (CAST(id AS TEXT) LIKE ? OR name LIKE ?" + _pc + ")"
@@ -6796,7 +6804,7 @@ def patients_dashboard(
             if test_codes_list else '<span class="pd-muted" style="font-style:italic;">No tests</span>'
         )
 
-        has_any_result = p_id in verified_patient_ids
+        has_any_result = p_id in verified_patient_ids and not is_pending
         if has_any_result:
             status_badge = '<span class="pd-badge pd-ok"><i class="fa-solid fa-check"></i> Verified</span>'
         else:
@@ -6835,8 +6843,7 @@ def patients_dashboard(
     # filters in the querystring so paging never loses the active filter.
     def _page_url(target_page):
         qs = [f"page={target_page}"]
-        if is_all:
-            qs.append("tab=all")
+        qs.append("tab=pending" if is_pending else "tab=all" if is_all else "tab=today")
         for key, value in (("test", test), ("doctor", doctor), ("center", center)):
             if value:
                 qs.append(f"{key}={quote(value)}")
@@ -6913,12 +6920,33 @@ def patients_dashboard(
             </form>
             """
     else:
+        view = "pending" if is_pending else "today"
+        search_html = f"""
+            <form method="get" action="/patients-dashboard" class="pd-filter">
+                <input type="hidden" name="tab" value="{view}">
+                <div class="pd-field grow">
+                    <label for="pdSearch">Search Patient (Name, Ref No, Phone)</label>
+                    <input id="pdSearch" type="text" name="search" value="{_e(search or '')}" placeholder="Type name, ref no or phone no...">
+                </div>
+                <div class="pd-actions">
+                    <button type="submit" class="pd-btn pd-btn-primary"><i class="fa-solid fa-magnifying-glass"></i> Search</button>
+                    <a href="/patients-dashboard?tab={view}" class="pd-btn">Reset</a>
+                </div>
+            </form>
+        """
         top_html = f"""
             <div class="pd-notice ok" style="flex-wrap:wrap;">
                 <i class="fa-solid fa-calendar-day"></i> Patients registered today — {today.strftime("%d %b %Y")} &nbsp;|&nbsp; {total_patients} patients
                 <span class="pd-muted" style="margin-left:auto;">Older patients: use the <b>All Patients</b> tab</span>
             </div>
         """
+        if is_pending:
+            top_html = f"""
+            <div class="pd-notice bad">
+                <i class="fa-solid fa-hourglass-half"></i> Pending reports &nbsp;|&nbsp; {total_patients} patients
+            </div>
+            """
+        top_html = search_html + top_html
     extra_heads = "<th>Doctor</th><th>Center</th>" if is_all else ""
 
     return f"""
@@ -6934,7 +6962,7 @@ def patients_dashboard(
             <a href="/dashboard" class="back-link">&larr; Back to Dashboard</a>
             <h2 style="margin:0; font-size:20px;">Patients Result Management Dashboard</h2>
 
-            {_pd_tabs("all" if is_all else "today")}
+            {_pd_tabs("pending" if is_pending else "all" if is_all else "today")}
 
             {cancelled_notice}
 
@@ -7506,6 +7534,10 @@ body {{ font-family: 'Inter','Segoe UI',Arial,sans-serif; font-size: 14px; paddi
             {success_banner}
             <form id="regForm" action="/add-patient" method="post" onsubmit="return confirmNoTests()">
                 <div class="reg-grid">
+                    <div class="form-group" style="grid-column:1/-1;">
+                        <label>Manual Bill No.:</label>
+                        <input type="text" name="manual_bill_no" id="manualBillInput" inputmode="numeric" maxlength="4" pattern="[0-9]{{1,4}}" placeholder="e.g. 042">
+                    </div>
                     <div class="form-group">
                         <label>Phone Number:</label>
                         <input type="text" name="phone" id="phoneInput" placeholder="0771234567" inputmode="tel" autocomplete="off" autofocus oninput="onPhoneInput()" onblur="onPhoneInput()">
@@ -7541,10 +7573,6 @@ body {{ font-family: 'Inter','Segoe UI',Arial,sans-serif; font-size: 14px; paddi
                             <option value="Male">Male</option>
                             <option value="Female">Female</option>
                         </select>
-                    </div>
-                    <div class="form-group">
-                        <label>Manual Bill No.:</label>
-                        <input type="text" name="manual_bill_no" id="manualBillInput" inputmode="numeric" maxlength="4" pattern="[0-9]{{1,4}}" placeholder="e.g. 042">
                     </div>
                     <div class="form-group span2">
                         <label>Referred Doctor:</label>
