@@ -7534,7 +7534,7 @@ body {{ font-family: 'Inter','Segoe UI',Arial,sans-serif; font-size: 14px; paddi
             {success_banner}
             <form id="regForm" action="/add-patient" method="post" onsubmit="return confirmNoTests()">
                 <div class="reg-grid">
-                    <div style="display:grid; grid-template-columns:84px minmax(0,1fr); gap:8px;">
+                    <div style="display:grid; grid-template-columns:112px minmax(0,1fr); gap:10px;">
                     <div class="form-group">
                         <label>Bill No.:</label>
                         <input type="text" name="manual_bill_no" id="manualBillInput" inputmode="numeric" maxlength="4" pattern="[0-9]{{1,4}}" placeholder="e.g. 042">
