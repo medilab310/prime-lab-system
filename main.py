@@ -7534,13 +7534,15 @@ body {{ font-family: 'Inter','Segoe UI',Arial,sans-serif; font-size: 14px; paddi
             {success_banner}
             <form id="regForm" action="/add-patient" method="post" onsubmit="return confirmNoTests()">
                 <div class="reg-grid">
-                    <div class="form-group" style="grid-column:1/-1;">
-                        <label>Manual Bill No.:</label>
+                    <div style="display:grid; grid-template-columns:84px minmax(0,1fr); gap:8px;">
+                    <div class="form-group">
+                        <label>Bill No.:</label>
                         <input type="text" name="manual_bill_no" id="manualBillInput" inputmode="numeric" maxlength="4" pattern="[0-9]{{1,4}}" placeholder="e.g. 042">
                     </div>
                     <div class="form-group">
                         <label>Phone Number:</label>
                         <input type="text" name="phone" id="phoneInput" placeholder="0771234567" inputmode="tel" autocomplete="off" autofocus oninput="onPhoneInput()" onblur="onPhoneInput()">
+                    </div>
                     </div>
                     <div class="form-group span2">
                         <label>Title &amp; Patient Name:</label>
